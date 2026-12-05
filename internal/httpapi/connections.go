@@ -55,7 +55,7 @@ func (s *Server) handleGetConnections(w http.ResponseWriter, r *http.Request) {
 	conns := cfg.Connections
 	if activeURL != "" && !containsID(conns, activeID) {
 		// The active connection isn't saved — surface it under a synthetic id.
-		conns = append([]store.Connection{{ID: "active", Name: defaultConnName(activeURL), URL: activeURL, Token: rc.Token(), Temperature: cfg.Temperature, MinP: cfg.MinP}}, conns...)
+		conns = append([]store.Connection{{ID: "active", Name: defaultConnName(activeURL), URL: activeURL, Token: rc.Token(), Temperature: cfg.Temperature, MinP: cfg.MinP, Backend: cfg.Backend, Model: cfg.Model}}, conns...)
 		activeID = "active"
 	}
 	if dirty {
@@ -80,11 +80,17 @@ func (s *Server) handlePutConnections(w http.ResponseWriter, r *http.Request) {
 	for _, c := range body.Connections {
 		c.ID, c.Name, c.URL, c.Token = strings.TrimSpace(c.ID), strings.TrimSpace(c.Name), strings.TrimSpace(c.URL), strings.TrimSpace(c.Token)
 		c.SystemPrompt = strings.TrimSpace(c.SystemPrompt)
-		if c.URL == "" {
+		c.Backend, c.Model = strings.TrimSpace(c.Backend), strings.TrimSpace(c.Model)
+		// A llama connection needs a URL; a Claude one may omit it (the API base defaults).
+		if c.URL == "" && !isAnthropicBackend(c.Backend) {
 			continue
 		}
 		if c.Name == "" {
-			c.Name = defaultConnName(c.URL)
+			if isAnthropicBackend(c.Backend) {
+				c.Name = "Claude"
+			} else {
+				c.Name = defaultConnName(c.URL)
+			}
 		}
 		if c.ID == "" {
 			c.ID = newConnID()
@@ -118,27 +124,46 @@ func (s *Server) handleActivateConnection(w http.ResponseWriter, r *http.Request
 		Temperature  *float64 `json:"temperature"`
 		MinP         *float64 `json:"minP"`
 		SystemPrompt string   `json:"systemPrompt"`
+		Backend      string   `json:"backend"`
+		Model        string   `json:"model"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	url := strings.TrimSpace(body.URL)
-	if url == "" {
+	token := strings.TrimSpace(body.Token)
+	// A llama connection needs a URL; a Claude one may omit it (the API base defaults).
+	if !isAnthropicBackend(body.Backend) && url == "" {
 		http.Error(w, "url is required", http.StatusBadRequest)
 		return
 	}
+	// Point the live backend at this connection, rebuilding the engine when the kind
+	// changes (llama ↔ Anthropic). Activate first so a bad/absent key surfaces as a
+	// 400 instead of persisting a broken active connection.
+	spec := backend.ConnectionSpec{
+		Kind: body.Backend, URL: url, Token: token, Model: strings.TrimSpace(body.Model),
+		Temperature: body.Temperature, MinP: body.MinP,
+	}
+	if sw, ok := s.be.(*backend.Switch); ok {
+		if err := sw.Activate(spec); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	} else {
+		rc.SetConnection(url, token)
+		rc.SetSampling(body.Temperature, body.MinP)
+	}
 	cfg, _ := s.cfg.Config()
 	cfg.ActiveID = strings.TrimSpace(body.ID)
-	cfg.URL, cfg.Token = url, strings.TrimSpace(body.Token)
+	cfg.URL, cfg.Token = url, token
 	cfg.Temperature, cfg.MinP = body.Temperature, body.MinP
 	cfg.SystemPrompt = strings.TrimSpace(body.SystemPrompt)
+	cfg.Backend, cfg.Model = strings.TrimSpace(body.Backend), strings.TrimSpace(body.Model)
 	if err := s.cfg.SetConfig(cfg); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	rc.SetConnection(url, cfg.Token)
-	rc.SetSampling(body.Temperature, body.MinP)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -166,6 +191,13 @@ func newConnID() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
+}
+
+// isAnthropicBackend reports whether a connection's Backend value selects the
+// Anthropic API (vs the default local llama-server).
+func isAnthropicBackend(b string) bool {
+	b = strings.ToLower(strings.TrimSpace(b))
+	return b == "anthropic" || b == "claude"
 }
 
 // defaultConnName labels a connection by its host (and port) when the user hasn't

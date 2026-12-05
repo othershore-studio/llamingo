@@ -54,6 +54,11 @@ type Config struct {
 	// SystemPrompt is the ACTIVE connection's system prompt, prepended to every turn
 	// (empty = none). Set when a connection is activated; read fresh per turn.
 	SystemPrompt string `json:"systemPrompt,omitempty"`
+	// Backend and Model mirror the ACTIVE connection's engine selection (see
+	// Connection.Backend/Model): Backend "" / "llama" = the local llama-server,
+	// "anthropic" = the Anthropic API. Set when a connection is activated.
+	Backend string `json:"backend,omitempty"`
+	Model   string `json:"model,omitempty"`
 
 	// Connections are the saved llama-servers the user switches between; URL/Token
 	// (and Temperature/MinP/SystemPrompt) above are whichever one is active now.
@@ -77,6 +82,13 @@ type Connection struct {
 	// as a system message on every turn — the other half of a persona (a "Coder"
 	// brief vs a "Creative" brief). In v2 a Taita persona prompt composes above it.
 	SystemPrompt string `json:"systemPrompt,omitempty"`
+	// Backend selects the engine: "" or "llama" = the local llama-server (default);
+	// "anthropic" = the Anthropic API (opt-in, cloud — the conversation leaves the
+	// machine). When "anthropic", Token holds the API key.
+	Backend string `json:"backend,omitempty"`
+	// Model is the Anthropic model id when Backend is "anthropic" (empty = the
+	// backend default). Ignored for llama, whose model is whatever the server serves.
+	Model string `json:"model,omitempty"`
 }
 
 // Config returns the saved configuration. A missing file is the zero Config, not
