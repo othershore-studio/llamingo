@@ -881,16 +881,23 @@ func Run(be backend.Backend, st *store.Store, dir, system string, resume bool, s
 	// and re-meter. It doesn't change which connection is active globally (that stays the
 	// desktop's to set); it's a per-session switch.
 	switchConnection := func(c store.Connection) {
-		var opts []backend.Option
-		if c.Token != "" {
-			opts = append(opts, backend.WithToken(c.Token))
+		nbe, err := backend.FromSpec(backend.ConnectionSpec{
+			Kind: c.Backend, URL: c.URL, Token: c.Token, Model: c.Model,
+			Temperature: c.Temperature, MinP: c.MinP,
+		})
+		if err != nil {
+			v.notice("[red]can't switch to " + tview.Escape(c.Name) + ": " + tview.Escape(err.Error()) + "[-]")
+			v.render()
+			return
 		}
-		nbe := backend.New(c.URL, opts...)
-		nbe.SetSampling(c.Temperature, c.MinP)
 		sess.be = nbe
 		sess.system = c.SystemPrompt
 		label = c.Name
-		v.notice("[::d]switched to " + tview.Escape(c.Name) + "[-]")
+		if c.Backend == "anthropic" {
+			v.notice("[yellow]⚠ switched to " + tview.Escape(c.Name) + " — Claude connection, leaves your machine (Anthropic cloud)[-]")
+		} else {
+			v.notice("[::d]switched to " + tview.Escape(c.Name) + "[-]")
+		}
 		v.render()
 		setStatus()
 		go func() {
@@ -1048,9 +1055,15 @@ func Run(be backend.Backend, st *store.Store, dir, system string, resume bool, s
 		}
 		form := tview.NewForm()
 		form.SetBorder(true).SetTitle(title)
+		backendDropIndex := 0
+		if strings.EqualFold(strings.TrimSpace(c.Backend), "anthropic") || strings.EqualFold(strings.TrimSpace(c.Backend), "claude") {
+			backendDropIndex = 1
+		}
 		form.AddInputField("Name", c.Name, 40, nil, nil)
+		form.AddDropDown("Backend", []string{"Local llama", "Claude (Anthropic)"}, backendDropIndex, nil)
 		form.AddInputField("URL", c.URL, 40, nil, nil)
-		form.AddInputField("Token", c.Token, 40, nil, nil)
+		form.AddInputField("Token / API key", c.Token, 40, nil, nil)
+		form.AddInputField("Model (Claude only)", c.Model, 40, nil, nil)
 		form.AddInputField("Temperature", floatStr(c.Temperature), 10, nil, nil)
 		form.AddInputField("Min-P", floatStr(c.MinP), 10, nil, nil)
 		form.AddInputField("System prompt", c.SystemPrompt, 60, nil, nil)
@@ -1058,8 +1071,14 @@ func Run(be backend.Backend, st *store.Store, dir, system string, resume bool, s
 			return strings.TrimSpace(form.GetFormItemByLabel(label).(*tview.InputField).GetText())
 		}
 		form.AddButton("Save", func() {
+			backendKind := "llama"
+			if dd, ok := form.GetFormItemByLabel("Backend").(*tview.DropDown); ok {
+				if idx, _ := dd.GetCurrentOption(); idx == 1 {
+					backendKind = "anthropic"
+				}
+			}
 			url := field("URL")
-			if url == "" {
+			if url == "" && backendKind != "anthropic" { // a Claude connection may omit the URL (the API base defaults)
 				form.SetTitle(" URL is required — Esc cancels ")
 				return
 			}
@@ -1071,11 +1090,16 @@ func Run(be backend.Backend, st *store.Store, dir, system string, resume bool, s
 			}
 			c.Name = field("Name")
 			if c.Name == "" {
-				c.Name = connName(url)
+				if backendKind == "anthropic" {
+					c.Name = "Claude"
+				} else {
+					c.Name = connName(url)
+				}
 			}
-			c.URL, c.Token = url, field("Token")
+			c.URL, c.Token = url, field("Token / API key")
 			c.Temperature, c.MinP = temp, minp
 			c.SystemPrompt = field("System prompt")
+			c.Backend, c.Model = backendKind, field("Model (Claude only)")
 			newOne := c.ID == ""
 			if newOne {
 				c.ID = newConnID()
@@ -2035,6 +2059,7 @@ func applyActive(cfg store.Config, c store.Connection) store.Config {
 	cfg.URL, cfg.Token = c.URL, c.Token
 	cfg.Temperature, cfg.MinP = c.Temperature, c.MinP
 	cfg.SystemPrompt = c.SystemPrompt
+	cfg.Backend, cfg.Model = c.Backend, c.Model
 	return cfg
 }
 
