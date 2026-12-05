@@ -444,7 +444,7 @@ func (s *Server) handleGetBudget(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
-	messages := messagesFromEntries(store.Project(prior))
+	messages := s.priorMessages(prior)
 	bud, err := contextbudget.New(s.be).Estimate(r.Context(), s.segmentsFor(id, messages, s.budgetTools(id)))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
@@ -488,7 +488,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	// Give a fresh conversation a tentative name from its first message (no-op once
 	// named). Best-effort — a title hiccup must not fail the turn.
 	_ = s.st.MaybeAutoTitle(body.ID, body.Content)
-	messages := append(messagesFromEntries(store.Project(prior)), backend.Message{Role: backend.RoleUser, Content: body.Content})
+	messages := append(s.priorMessages(prior), backend.Message{Role: backend.RoleUser, Content: body.Content})
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -511,7 +511,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	if shouldAutoCompact(bud) {
 		if res, cerr := s.compactConversation(r.Context(), body.ID); cerr == nil && res.Folded > 0 {
 			if entries, lerr := s.st.LoadConversation(body.ID); lerr == nil {
-				messages = messagesFromEntries(store.Project(entries))
+				messages = s.priorMessages(entries)
 				segs = s.segmentsFor(body.ID, messages, nil)
 				if b, eerr := bld.Estimate(r.Context(), segs); eerr == nil {
 					bud = b
@@ -613,6 +613,77 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	// handleGetBudget.
 	_ = s.st.SetConversationBudget(body.ID, store.BudgetStatus{Used: bud.Used(), NCtx: bud.NCtx, Level: string(bud.Level())})
 	emit("done", donePayload)
+}
+
+// priorMessages projects a conversation's log into the message list for the active
+// backend. A backend that audits its own history (Claude) gets the tool trail re-emitted
+// as tool_use/tool_result so it sees its prior answers were tool-backed; others get the
+// stripped projection (trail dropped, image markdown neutralized) that small models need.
+func (s *Server) priorMessages(entries []store.Entry) []backend.Message {
+	if s.backendKeepsToolHistory() {
+		return messagesWithToolHistory(entries)
+	}
+	return messagesFromEntries(store.Project(entries))
+}
+
+// backendKeepsToolHistory reports whether the active backend should see a tool_use/
+// tool_result history — true for the Anthropic (Claude) backend, which otherwise reads its
+// own tool-backed answers as unsupported claims (see the canary findings); false for llama,
+// where the trail is dropped so a small model doesn't learn to confabulate image paths.
+func (s *Server) backendKeepsToolHistory() bool {
+	if sw, ok := s.be.(*backend.Switch); ok {
+		return sw.Kind() == "anthropic"
+	}
+	_, ok := s.be.(*backend.Anthropic)
+	return ok
+}
+
+// historyToolResult stands in for a prior tool call's result in the projected history:
+// llaminGO doesn't persist tool results, so the model is told the result existed and that
+// the answer reflects it, rather than being shown it. Enough for a disciplined model to
+// trust its own prior tool-backed claim; carrying the real result would need a store change.
+const historyToolResult = "[tool result not retained in history; the assistant reply below reflects it]"
+
+// messagesWithToolHistory projects a conversation for a backend that audits its history:
+// each kept turn's recorded tool calls (the display trail) become a tool_use message plus a
+// placeholder tool_result before the answer, and image markdown is kept (not neutralized).
+// Reasoning stays dropped, and summary-shadowed turns are replaced by the active summary,
+// as in store.Project.
+func messagesWithToolHistory(entries []store.Entry) []backend.Message {
+	summary, covered := store.ActiveSummary(entries)
+	var msgs []backend.Message
+	if summary != nil {
+		msgs = append(msgs, backend.Message{Role: backend.RoleSystem, Content: "Summary of earlier conversation:\n" + summary.Content})
+	}
+	seen := 0
+	var pending []backend.ToolCall
+	for _, e := range entries {
+		switch e.Kind {
+		case store.KindToolCall:
+			pending = append(pending, backend.ToolCall{
+				ID:       "hist_" + e.ID,
+				Type:     "function",
+				Function: backend.FunctionCall{Name: e.Name, Arguments: e.Content},
+			})
+		case store.KindMessage:
+			seen++
+			if seen <= covered { // shadowed by the active summary
+				pending = nil
+				continue
+			}
+			if e.Role == "assistant" && len(pending) > 0 {
+				msgs = append(msgs, backend.Message{Role: backend.RoleAssistant, ToolCalls: pending})
+				for _, tc := range pending {
+					msgs = append(msgs, backend.Message{Role: backend.RoleTool, ToolCallID: tc.ID, Content: historyToolResult})
+				}
+				msgs = append(msgs, backend.Message{Role: backend.RoleAssistant, Content: e.Content})
+			} else {
+				msgs = append(msgs, backend.Message{Role: backend.Role(e.Role), Content: e.Content})
+			}
+			pending = nil
+		}
+	}
+	return msgs
 }
 
 // messagesFromEntries maps projected log entries to the message list sent to the
