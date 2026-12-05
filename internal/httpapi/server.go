@@ -687,9 +687,13 @@ func messagesWithToolHistory(entries []store.Entry) []backend.Message {
 					}
 					msgs = append(msgs, backend.Message{Role: backend.RoleTool, ToolCallID: "hist_" + c.ID, Content: result})
 				}
-				msgs = append(msgs, backend.Message{Role: backend.RoleAssistant, Content: toolreply.StripImageMarkdown(e.Content)})
+				msgs = append(msgs, backend.Message{Role: backend.RoleAssistant, Content: toolreply.RemoveImageMarkdown(e.Content)})
 			} else {
-				msgs = append(msgs, backend.Message{Role: backend.Role(e.Role), Content: toolreply.StripImageMarkdown(e.Content)})
+				content := e.Content
+				if e.Role == "assistant" {
+					content = toolreply.RemoveImageMarkdown(content) // llaminGO appended the image link, not the model
+				}
+				msgs = append(msgs, backend.Message{Role: backend.Role(e.Role), Content: content})
 			}
 			pending = nil
 		}

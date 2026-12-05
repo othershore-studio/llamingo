@@ -33,8 +33,8 @@ func TestMessagesWithToolHistory(t *testing.T) {
 			sawToolUse = true
 		case m.Role == backend.RoleTool && strings.Contains(m.Content, "DreamShaperXL"):
 			sawRealResult = true // the tool's real result, not the placeholder
-		case m.Role == backend.RoleAssistant && m.Content == "Here's a cat [generated an image]":
-			answerStripped = true // the answer's image markdown is neutralized
+		case m.Role == backend.RoleAssistant && m.Content == "Here's a cat":
+			answerStripped = true // the answer's image markdown is removed (not a marker)
 		}
 		if strings.Contains(m.Content, "let me think") {
 			t.Error("reasoning leaked into the prompt")
