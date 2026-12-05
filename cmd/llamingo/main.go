@@ -43,6 +43,9 @@ func run() error {
 	dataDir := flag.String("data-dir", env("LLAMINGO_DATA_DIR", defaultDataDir()), "data directory for projects, chats, and config")
 	resumeLast := flag.Bool("c", false, "resume this project's most recent session (interactive)")
 	setup := flag.Bool("setup", false, "register llamingo with Windows (PATH + Explorer right-click), then exit")
+	backendKind := flag.String("backend", "llama", `inference backend: "llama" (local llama-server, default) or "anthropic" (the Anthropic API — opt-in, cloud, for testing; needs an API key)`)
+	anthropicKey := flag.String("anthropic-key", "", "Anthropic API key for -backend anthropic (default: ANTHROPIC_API_KEY env; a cloud connection — your messages leave the machine)")
+	anthropicModel := flag.String("anthropic-model", "", "Anthropic model id for -backend anthropic (default: claude-haiku-5-5)")
 	flag.Parse()
 	if *setup {
 		return runSetup()
@@ -59,12 +62,10 @@ func run() error {
 	}
 	conn := resolveConnection(st, *url, set["url"], *token, set["token"], *system, set["system"])
 
-	var opts []backend.Option
-	if conn.token != "" {
-		opts = append(opts, backend.WithToken(conn.token))
+	be, displayURL, err := buildBackend(*backendKind, *anthropicKey, *anthropicModel, conn)
+	if err != nil {
+		return err
 	}
-	be := backend.New(conn.url, opts...)
-	be.SetSampling(conn.temperature, conn.minP) // nil/nil = the server default
 
 	// No message and an interactive terminal: launch the TUI, anchored to the cwd's
 	// project. A piped or -m message stays the scriptable one-shot.
@@ -87,7 +88,43 @@ func run() error {
 	if prompt == "" {
 		return fmt.Errorf("no message: pass -m or pipe text on stdin")
 	}
-	return chat(context.Background(), be, conn.url, conn.system, prompt, os.Stdout, os.Stderr)
+	return chat(context.Background(), be, displayURL, conn.system, prompt, os.Stdout, os.Stderr)
+}
+
+// buildBackend constructs the inference backend for this run. The default is the
+// local llama-server; -backend anthropic (alias "claude") selects the opt-in,
+// second-class Anthropic Messages API backend for testing and experimentation — a
+// cloud connection, so the conversation leaves the machine. The returned displayURL
+// is only for the "Connected to ..." line. Sampling (temperature/min_p) applies to
+// the llama backend; the Anthropic backend ignores it (adaptive-thinking models
+// reject sampling), so a Claude persona is its system prompt alone.
+func buildBackend(kind, anthropicKey, anthropicModel string, conn connection) (backend.Backend, string, error) {
+	switch strings.ToLower(kind) {
+	case "", "llama", "llama.cpp", "llamacpp":
+		var opts []backend.Option
+		if conn.token != "" {
+			opts = append(opts, backend.WithToken(conn.token))
+		}
+		l := backend.New(conn.url, opts...)
+		l.SetSampling(conn.temperature, conn.minP) // nil/nil = the server/model default
+		return l, conn.url, nil
+	case "anthropic", "claude":
+		key := anthropicKey
+		if key == "" {
+			key = os.Getenv("ANTHROPIC_API_KEY")
+		}
+		if key == "" {
+			return nil, "", fmt.Errorf("backend anthropic: no API key — set ANTHROPIC_API_KEY or pass -anthropic-key")
+		}
+		var opts []backend.AnthropicOption
+		if anthropicModel != "" {
+			opts = append(opts, backend.WithAnthropicModel(anthropicModel))
+		}
+		a := backend.NewAnthropic(key, opts...)
+		return a, "the Anthropic API (" + a.BaseURL() + ")", nil
+	default:
+		return nil, "", fmt.Errorf("unknown -backend %q (use \"llama\" or \"anthropic\")", kind)
+	}
 }
 
 // connection is the resolved llama-server to talk to for this run.
