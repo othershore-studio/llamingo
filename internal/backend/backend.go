@@ -3,8 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // Package backend is the single boundary to the inference engine. llama.cpp's
-// LlamaCppNative is the only implementation; a future engine swap is a
-// contained change here, not a codebase-wide rewrite. See docs/architecture.md.
+// LlamaCppNative is the first-class, local implementation; an opt-in, second-class
+// Anthropic (Messages API) backend rides the same seam for testing. FromSpec builds
+// either from a ConnectionSpec and Switch hot-swaps the active one at runtime. A
+// future engine swap is a contained change here, not a codebase-wide rewrite. See
+// docs/architecture.md.
 package backend
 
 import (
@@ -100,8 +103,9 @@ type ChatRequest struct {
 	TemplateKwargs map[string]any
 }
 
-// Backend is the one boundary to the engine. LlamaCppNative is the only
-// implementation.
+// Backend is the one boundary to the engine. LlamaCppNative (local llama-server) is
+// the first-class implementation; Anthropic is an opt-in, second-class one for
+// testing. Switch wraps the active engine so a connection can swap it at runtime.
 type Backend interface {
 	// Props reports context size, model, and chat template.
 	Props(ctx context.Context) (Props, error)
