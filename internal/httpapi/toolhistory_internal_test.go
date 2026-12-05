@@ -98,6 +98,46 @@ func TestToolExchangesFrom(t *testing.T) {
 	}
 }
 
+// Regression: for the Claude backend the loop's output begins with the projected history
+// (messagesWithToolHistory re-emits prior tool_use/tool_result). The post-loop assembly must
+// look only at THIS turn's messages — else prior exchanges get re-persisted into the current
+// turn and a prior image (a cat) leaks into a later answer (a news turn). turnMessages is the
+// boundary: everything past the base request.
+func TestTurnMessagesExcludesProjectedHistory(t *testing.T) {
+	base := []backend.Message{
+		{Role: backend.RoleUser, Content: "draw a cat"},
+		{Role: backend.RoleAssistant, ToolCalls: []backend.ToolCall{
+			{ID: "h_cat", Function: backend.FunctionCall{Name: "generate_image", Arguments: `{"prompt":"a cat"}`}},
+		}},
+		{Role: backend.RoleTool, ToolCallID: "h_cat", Content: "Image generated: ![generated image](attachments/cat.png)"},
+		{Role: backend.RoleAssistant, Content: "here's a cat"},
+		{Role: backend.RoleUser, Content: "get the news"}, // THIS turn's user message
+	}
+	baseLen := len(base)
+	out := append(append([]backend.Message{}, base...),
+		backend.Message{Role: backend.RoleAssistant, ToolCalls: []backend.ToolCall{
+			{ID: "n1", Function: backend.FunctionCall{Name: "latest_news", Arguments: ""}},
+		}},
+		backend.Message{Role: backend.RoleTool, ToolCallID: "n1", Content: `{"items":[]}`},
+		backend.Message{Role: backend.RoleAssistant, Content: "here are the headlines"},
+	)
+
+	turn := turnMessages(out, baseLen)
+
+	// Persist side: only this turn's latest_news, never the prior cat/forecast exchanges.
+	ex := toolExchangesFrom(turn)
+	if len(ex) != 1 || ex[0].name != "latest_news" {
+		t.Fatalf("want only this turn's latest_news exchange, got %+v", ex)
+	}
+	// Image side: the prior cat's tool_result is behind the base cut, so RecoverToolImages
+	// (which scans these messages) can't surface it into the news answer.
+	for _, m := range turn {
+		if m.Role == backend.RoleTool && strings.Contains(m.Content, "![") {
+			t.Errorf("a history image leaked into this turn's messages: %q", m.Content)
+		}
+	}
+}
+
 func TestBackendKeepsToolHistory(t *testing.T) {
 	claude := &Server{be: backend.NewSwitch(backend.NewAnthropic("k"))}
 	if !claude.backendKeepsToolHistory() {

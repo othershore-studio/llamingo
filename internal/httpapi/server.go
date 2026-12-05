@@ -548,7 +548,14 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 
 	var think strings.Builder
 	var timings *backend.Timings
-	out, runErr := mcp.Run(ctx, s.be, reg, bld.Messages(segs), func(d backend.Delta) error {
+	// mcp.Run appends this turn's assistant/tool messages onto the base request and returns
+	// the whole slice; keep the base length so the post-loop assembly looks only at what THIS
+	// turn produced. For the Claude backend the base now carries prior turns' tool_use/
+	// tool_result (messagesWithToolHistory), so scanning the whole output would re-persist old
+	// exchanges and re-surface a prior image (a cat leaking into a later news answer).
+	baseMsgs := bld.Messages(segs)
+	baseLen := len(baseMsgs)
+	out, runErr := mcp.Run(ctx, s.be, reg, baseMsgs, func(d backend.Delta) error {
 		if d.Reasoning != "" {
 			think.WriteString(d.Reasoning)
 			emit("reasoning", map[string]any{"content": d.Reasoning})
@@ -580,15 +587,16 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	// tool result, so the picture always shows in a consistent place. Finally,
 	// persist any linked image and rewrite it to a local ref. See toolblob.go and
 	// attachment.go.
-	answer := toolreply.RecoverToolImages(toolreply.StripLeadingToolBlob(finalAssistant(out)), out, imagegen.ToolName)
-	answer = toolreply.SurfaceImageDenial(answer, out) // a declined/timed-out image isn't left as a blank reply
+	turn := turnMessages(out, baseLen) // only what this turn produced, never the projected history
+	answer := toolreply.RecoverToolImages(toolreply.StripLeadingToolBlob(finalAssistant(turn)), turn, imagegen.ToolName)
+	answer = toolreply.SurfaceImageDenial(answer, turn) // a declined/timed-out image isn't left as a blank reply
 	answer = s.imageAttachments(r.Context(), body.ID, answer)
 	// Persist the turn's trail so it survives a reopen: the thinking, the tools it
 	// used, then the answer. The trail entries are display-only (Project drops them,
 	// like reasoning), so they never re-enter the model's prompt — only the answer
 	// does. See store.AppendReasoning / AppendToolUse / Project.
 	_ = s.st.AppendReasoning(body.ID, think.String())
-	for _, ex := range toolExchangesFrom(out) {
+	for _, ex := range toolExchangesFrom(turn) {
 		_ = s.st.AppendToolUse(body.ID, ex.name, ex.args, ex.result)
 	}
 	tps := 0.0
@@ -738,6 +746,22 @@ func finalAssistant(msgs []backend.Message) string {
 		}
 	}
 	return ""
+}
+
+// turnMessages returns the messages the tool loop appended THIS turn — the tail of the loop's
+// output past the base request (projected history + the new user message). mcp.Run only appends
+// (the transient shaping guidance is never added to the returned slice), so out[baseLen:] is
+// exactly this turn's assistant/tool/answer messages. Scanning the whole output instead would,
+// for the Claude backend, re-read the prior turns' tool_use/tool_result that messagesWithTool-
+// History re-emits — re-persisting old exchanges and re-surfacing a prior image.
+func turnMessages(out []backend.Message, baseLen int) []backend.Message {
+	if baseLen < 0 {
+		baseLen = 0
+	}
+	if baseLen > len(out) {
+		baseLen = len(out)
+	}
+	return out[baseLen:]
 }
 
 // toolExchange is one tool the model invoked this turn — its name, raw args, and the result
