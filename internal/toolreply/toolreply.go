@@ -138,23 +138,63 @@ func firstImageMarkdown(s string) string {
 // native image tool and MCP image servers return the image as markdown in their tool
 // result; the last assistant message is kept as the answer, so a silent model loses the
 // image although the file is already on disk. If the answer carries no image of its own,
-// surface the most recent one found in the turn's tool results.
-func RecoverToolImages(answer string, msgs []backend.Message) string {
+// surface one from the turn's tool results.
+//
+// imageTools names the explicit image-generation tools (e.g. generate_image). When a turn
+// runs tools in PARALLEL and more than one result carries an image — say generate_image AND
+// a weather tool whose card is an image URL — the requested image must win, not whichever
+// came last. So an imageTools result's image is preferred; only when none is found does it
+// fall back to the most recent image in any tool result (which covers image-returning MCP
+// servers whose names the caller didn't list).
+func RecoverToolImages(answer string, msgs []backend.Message, imageTools ...string) string {
 	if imageMarkdownRe.MatchString(answer) {
 		return answer // the model already showed an image
 	}
+	// Prefer the most recent result from a named image-generation tool. Attribute each
+	// tool result to its tool via the assistant messages' tool-call ids.
+	if len(imageTools) > 0 {
+		nameByID := map[string]string{}
+		for _, m := range msgs {
+			for _, tc := range m.ToolCalls {
+				nameByID[tc.ID] = tc.Function.Name
+			}
+		}
+		isImageTool := func(name string) bool {
+			for _, t := range imageTools {
+				if name == t {
+					return true
+				}
+			}
+			return false
+		}
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].Role != backend.RoleTool || !isImageTool(nameByID[msgs[i].ToolCallID]) {
+				continue
+			}
+			if img := firstImageMarkdown(msgs[i].Content); img != "" {
+				return appendRecovered(answer, img)
+			}
+		}
+	}
+	// Fallback: the most recent image in any tool result.
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if msgs[i].Role != backend.RoleTool {
 			continue
 		}
 		if img := firstImageMarkdown(msgs[i].Content); img != "" {
-			if strings.TrimSpace(answer) == "" {
-				return img
-			}
-			return answer + "\n\n" + img
+			return appendRecovered(answer, img)
 		}
 	}
 	return answer
+}
+
+// appendRecovered puts a recovered image after the answer (or returns it alone when the
+// answer is empty).
+func appendRecovered(answer, img string) string {
+	if strings.TrimSpace(answer) == "" {
+		return img
+	}
+	return answer + "\n\n" + img
 }
 
 // jsonObjectEnd returns the index of the brace that closes the one at s[0], string-aware

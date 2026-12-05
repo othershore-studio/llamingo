@@ -18,6 +18,7 @@ import (
 	"github.com/othershore-studio/llamingo/internal/backend"
 	"github.com/othershore-studio/llamingo/internal/contextbudget"
 	"github.com/othershore-studio/llamingo/internal/debuglog"
+	"github.com/othershore-studio/llamingo/internal/imagegen"
 	"github.com/othershore-studio/llamingo/internal/mcp"
 	"github.com/othershore-studio/llamingo/internal/permission"
 	"github.com/othershore-studio/llamingo/internal/store"
@@ -579,7 +580,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	// tool result, so the picture always shows in a consistent place. Finally,
 	// persist any linked image and rewrite it to a local ref. See toolblob.go and
 	// attachment.go.
-	answer := toolreply.RecoverToolImages(toolreply.StripLeadingToolBlob(finalAssistant(out)), out)
+	answer := toolreply.RecoverToolImages(toolreply.StripLeadingToolBlob(finalAssistant(out)), out, imagegen.ToolName)
 	answer = toolreply.SurfaceImageDenial(answer, out) // a declined/timed-out image isn't left as a blank reply
 	answer = s.imageAttachments(r.Context(), body.ID, answer)
 	// Persist the turn's trail so it survives a reopen: the thinking, the tools it
