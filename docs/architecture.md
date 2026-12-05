@@ -41,9 +41,12 @@ truecolour colour-blocks, or sixel where the terminal advertises it. Colour dept
 
 ## Backend seam
 
-All engine access goes through a single `Backend` interface, with **`LlamaCppNative` as the only implementation**.
-This is not multi-backend support — it is one boundary so a future engine swap is a contained module change, not a
-grep-through-the-codebase rewrite.
+Every engine call goes through a single `Backend` interface. The local **`LlamaCppNative`** is the first-class,
+local-sovereign default; an opt-in, **second-class `Anthropic`** (the Messages API) rides the same seam for testing
+and experimentation — a cloud connection that leaves the machine, never the default. A `ConnectionSpec` + `FromSpec`
+build either from a saved connection, and a small concurrency-safe `Switch` hot-swaps the active engine at runtime
+(reconfiguring a same-kind change in place, rebuilding on a kind change). The second backend is deliberate proof of
+the seam's own claim: an engine swap is a contained module change here, not a grep-through-the-codebase rewrite.
 
 ## Storage
 

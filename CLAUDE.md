@@ -20,7 +20,7 @@ with `--jinja`) for honest context metering and a client-owned MCP loop. See `do
 
 ## Layout
 
-- `internal/backend/` — the one `Backend` seam to the engine; `LlamaCppNative` is the only implementation.
+- `internal/backend/` — the one `Backend` seam to the engine. `LlamaCppNative` (local llama-server) is the first-class default; an opt-in, second-class `Anthropic` (Messages API) backend rides the same seam for testing (a cloud connection, never the default). `ConnectionSpec`/`FromSpec` build either from a connection; a `Switch` hot-swaps the active engine at runtime.
 - `internal/lcpptest/` — a deterministic fake `llama-server` (httptest) for GPU-free tests.
 - `internal/contextbudget/` — the single context builder + honest token budget.
 - `internal/store/` — the two-root file store (free `chat/` + project `folder/`), per-conversation `meta.json`, memory.

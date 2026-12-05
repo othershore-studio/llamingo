@@ -103,6 +103,20 @@ func New(be backend.Backend, st *store.Store, opts ...Option) *Server {
 			s.setTaita(cfg.TaitaURL)
 		}
 	}
+	// Wrap the backend so a saved connection can hot-swap the engine (the local
+	// llama-server ↔ the Anthropic API) at runtime via /activate, and reconcile to
+	// the active connection's engine at startup — the caller builds a llama backend
+	// from the stored URL, which is right by default but wrong when the active
+	// connection is a Claude one. Best-effort: a missing/invalid key leaves the
+	// passed-in backend in place.
+	sw := backend.NewSwitch(s.be)
+	s.be = sw
+	if cfg, cerr := s.cfg.Config(); cerr == nil && sw.Kind() != "anthropic" && isAnthropicBackend(cfg.Backend) {
+		_ = sw.Activate(backend.ConnectionSpec{
+			Kind: cfg.Backend, URL: cfg.URL, Token: cfg.Token, Model: cfg.Model,
+			Temperature: cfg.Temperature, MinP: cfg.MinP,
+		})
+	}
 	s.mux.HandleFunc("GET /api/props", s.handleProps)
 	s.mux.HandleFunc("GET /api/mode", s.handleMode)
 	s.mux.HandleFunc("GET /api/server/chats", s.handleServerChats)

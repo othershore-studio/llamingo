@@ -21,7 +21,8 @@ import (
 
 // LlamaCppNative talks to a llama.cpp `llama-server` over its native endpoints
 // (/props, /tokenize, /apply-template) and the OpenAI-compatible streaming chat
-// endpoint. It is the only Backend implementation.
+// endpoint. It is the first-class, local Backend implementation (see Anthropic for
+// the opt-in, second-class cloud one, and Switch for runtime engine swapping).
 type LlamaCppNative struct {
 	mu                   sync.RWMutex
 	baseURL              string
