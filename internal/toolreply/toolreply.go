@@ -91,6 +91,20 @@ func StripImageMarkdown(content string) string {
 	return imageMarkdownRe.ReplaceAllString(content, "[generated an image]")
 }
 
+// multiBlankLineRe collapses 3+ newlines (left behind when a block image is removed).
+var multiBlankLineRe = regexp.MustCompile(`\n{3,}`)
+
+// RemoveImageMarkdown deletes image markdown (![alt](url)) entirely — for projecting a prior
+// answer to a model that audits its own history (Claude). llaminGO appends a generated-image
+// link to the saved answer (RecoverToolImages) that the model never wrote; leaving it makes a
+// careful model think it wrote a forbidden path, and a visible "[generated an image]" marker
+// makes it think only a placeholder was shown. The tool_result in the projected history already
+// conveys the image, and the display keeps the real markdown.
+func RemoveImageMarkdown(content string) string {
+	out := imageMarkdownRe.ReplaceAllString(content, "")
+	return strings.TrimSpace(multiBlankLineRe.ReplaceAllString(out, "\n\n"))
+}
+
 // ReActToolCall extracts a tool call a small model wrote as a leading ReAct JSON blob
 // ({"action":"<tool>","action_input":<args>}) instead of a native function call — Gemma
 // under a large toolset degrades like this, so the native call never fires and the reply

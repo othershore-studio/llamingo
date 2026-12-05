@@ -310,7 +310,7 @@ func TestToolUseIsDisplayOnly(t *testing.T) {
 	if err := s.AppendReasoning(c.ID, "I'll call generate_image."); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AppendToolUse(c.ID, "generate_image", `{"prompt":"a rainy day"}`); err != nil {
+	if err := s.AppendToolUse(c.ID, "generate_image", `{"prompt":"a rainy day"}`, "Image generated:\n![](attachments/x.png)"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.AppendMessage(c.ID, "assistant", "Here's your cat!"); err != nil {
@@ -326,6 +326,11 @@ func TestToolUseIsDisplayOnly(t *testing.T) {
 	}
 	if got[2].Kind != KindToolCall || got[2].Name != "generate_image" || got[2].Content != `{"prompt":"a rainy day"}` {
 		t.Errorf("tool-use entry = %+v, want toolcall generate_image with args", got[2])
+	}
+	// The tool result (multi-line) must survive the write/parse round-trip — the bug was
+	// rawMarker never serializing it, so the Claude projection only ever saw the placeholder.
+	if got[2].Result != "Image generated:\n![](attachments/x.png)" {
+		t.Errorf("tool result didn't round-trip: %q", got[2].Result)
 	}
 
 	// Project drops the whole trail (reasoning + tool use), keeping only messages.

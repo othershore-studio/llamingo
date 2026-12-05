@@ -548,7 +548,14 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 
 	var think strings.Builder
 	var timings *backend.Timings
-	out, runErr := mcp.Run(ctx, s.be, reg, bld.Messages(segs), func(d backend.Delta) error {
+	// mcp.Run appends this turn's assistant/tool messages onto the base request and returns
+	// the whole slice; keep the base length so the post-loop assembly looks only at what THIS
+	// turn produced. For the Claude backend the base now carries prior turns' tool_use/
+	// tool_result (messagesWithToolHistory), so scanning the whole output would re-persist old
+	// exchanges and re-surface a prior image (a cat leaking into a later news answer).
+	baseMsgs := bld.Messages(segs)
+	baseLen := len(baseMsgs)
+	out, runErr := mcp.Run(ctx, s.be, reg, baseMsgs, func(d backend.Delta) error {
 		if d.Reasoning != "" {
 			think.WriteString(d.Reasoning)
 			emit("reasoning", map[string]any{"content": d.Reasoning})
@@ -580,16 +587,17 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	// tool result, so the picture always shows in a consistent place. Finally,
 	// persist any linked image and rewrite it to a local ref. See toolblob.go and
 	// attachment.go.
-	answer := toolreply.RecoverToolImages(toolreply.StripLeadingToolBlob(finalAssistant(out)), out, imagegen.ToolName)
-	answer = toolreply.SurfaceImageDenial(answer, out) // a declined/timed-out image isn't left as a blank reply
+	turn := turnMessages(out, baseLen) // only what this turn produced, never the projected history
+	answer := toolreply.RecoverToolImages(toolreply.StripLeadingToolBlob(finalAssistant(turn)), turn, imagegen.ToolName)
+	answer = toolreply.SurfaceImageDenial(answer, turn) // a declined/timed-out image isn't left as a blank reply
 	answer = s.imageAttachments(r.Context(), body.ID, answer)
 	// Persist the turn's trail so it survives a reopen: the thinking, the tools it
 	// used, then the answer. The trail entries are display-only (Project drops them,
 	// like reasoning), so they never re-enter the model's prompt — only the answer
 	// does. See store.AppendReasoning / AppendToolUse / Project.
 	_ = s.st.AppendReasoning(body.ID, think.String())
-	for _, tc := range toolCallsFrom(out) {
-		_ = s.st.AppendToolUse(body.ID, tc.name, tc.args)
+	for _, ex := range toolExchangesFrom(turn) {
+		_ = s.st.AppendToolUse(body.ID, ex.name, ex.args, ex.result)
 	}
 	tps := 0.0
 	if timings != nil {
@@ -630,7 +638,9 @@ func (s *Server) priorMessages(entries []store.Entry) []backend.Message {
 // backendKeepsToolHistory reports whether the active backend should see a tool_use/
 // tool_result history — true for the Anthropic (Claude) backend, which otherwise reads its
 // own tool-backed answers as unsupported claims (see the canary findings); false for llama,
-// where the trail is dropped so a small model doesn't learn to confabulate image paths.
+// where the trail is dropped so a small model doesn't learn to confabulate image paths. This
+// gate is the opt-in point: a future capable local model enables the same projection here
+// (the results are already persisted for every backend).
 func (s *Server) backendKeepsToolHistory() bool {
 	if sw, ok := s.be.(*backend.Switch); ok {
 		return sw.Kind() == "anthropic"
@@ -639,17 +649,18 @@ func (s *Server) backendKeepsToolHistory() bool {
 	return ok
 }
 
-// historyToolResult stands in for a prior tool call's result in the projected history:
-// llaminGO doesn't persist tool results, so the model is told the result existed and that
-// the answer reflects it, rather than being shown it. Enough for a disciplined model to
-// trust its own prior tool-backed claim; carrying the real result would need a store change.
+// historyToolResult is the FALLBACK content for a projected tool_result when the real result
+// wasn't captured (an older entry from before results were stored, or a tool that returned
+// nothing). The common path carries the tool's actual result (store.Entry.Result), so a
+// disciplined model can re-verify what it reported.
 const historyToolResult = "[tool result not retained in history; the assistant reply below reflects it]"
 
-// messagesWithToolHistory projects a conversation for a backend that audits its history:
-// each kept turn's recorded tool calls (the display trail) become a tool_use message plus a
-// placeholder tool_result before the answer, and image markdown is kept (not neutralized).
-// Reasoning stays dropped, and summary-shadowed turns are replaced by the active summary,
-// as in store.Project.
+// messagesWithToolHistory projects a conversation for a backend that audits its history
+// (Claude): each kept turn's recorded tool calls become a tool_use message plus the tool's
+// real result as a tool_result before the answer, and the answer's image markdown is stripped
+// (llaminGO appended that link via RecoverToolImages, not the model, so a disciplined model
+// must not read it as a forbidden path it wrote). Reasoning stays dropped, and summary-
+// shadowed turns are replaced by the active summary, as in store.Project.
 func messagesWithToolHistory(entries []store.Entry) []backend.Message {
 	summary, covered := store.ActiveSummary(entries)
 	var msgs []backend.Message
@@ -657,15 +668,11 @@ func messagesWithToolHistory(entries []store.Entry) []backend.Message {
 		msgs = append(msgs, backend.Message{Role: backend.RoleSystem, Content: "Summary of earlier conversation:\n" + summary.Content})
 	}
 	seen := 0
-	var pending []backend.ToolCall
+	var pending []store.Entry // this turn's KindToolCall entries (name, args, result), awaiting the answer
 	for _, e := range entries {
 		switch e.Kind {
 		case store.KindToolCall:
-			pending = append(pending, backend.ToolCall{
-				ID:       "hist_" + e.ID,
-				Type:     "function",
-				Function: backend.FunctionCall{Name: e.Name, Arguments: e.Content},
-			})
+			pending = append(pending, e)
 		case store.KindMessage:
 			seen++
 			if seen <= covered { // shadowed by the active summary
@@ -673,13 +680,29 @@ func messagesWithToolHistory(entries []store.Entry) []backend.Message {
 				continue
 			}
 			if e.Role == "assistant" && len(pending) > 0 {
-				msgs = append(msgs, backend.Message{Role: backend.RoleAssistant, ToolCalls: pending})
-				for _, tc := range pending {
-					msgs = append(msgs, backend.Message{Role: backend.RoleTool, ToolCallID: tc.ID, Content: historyToolResult})
+				var calls []backend.ToolCall
+				for _, c := range pending {
+					calls = append(calls, backend.ToolCall{
+						ID:       "hist_" + c.ID,
+						Type:     "function",
+						Function: backend.FunctionCall{Name: c.Name, Arguments: c.Content},
+					})
 				}
-				msgs = append(msgs, backend.Message{Role: backend.RoleAssistant, Content: e.Content})
+				msgs = append(msgs, backend.Message{Role: backend.RoleAssistant, ToolCalls: calls})
+				for _, c := range pending {
+					result := c.Result
+					if strings.TrimSpace(result) == "" {
+						result = historyToolResult
+					}
+					msgs = append(msgs, backend.Message{Role: backend.RoleTool, ToolCallID: "hist_" + c.ID, Content: result})
+				}
+				msgs = append(msgs, backend.Message{Role: backend.RoleAssistant, Content: toolreply.RemoveImageMarkdown(e.Content)})
 			} else {
-				msgs = append(msgs, backend.Message{Role: backend.Role(e.Role), Content: e.Content})
+				content := e.Content
+				if e.Role == "assistant" {
+					content = toolreply.RemoveImageMarkdown(content) // llaminGO appended the image link, not the model
+				}
+				msgs = append(msgs, backend.Message{Role: backend.Role(e.Role), Content: content})
 			}
 			pending = nil
 		}
@@ -725,22 +748,47 @@ func finalAssistant(msgs []backend.Message) string {
 	return ""
 }
 
-// toolCall is one tool the model invoked this turn (name + raw args), for the
-// persisted display trail.
-type toolCall struct{ name, args string }
+// turnMessages returns the messages the tool loop appended THIS turn — the tail of the loop's
+// output past the base request (projected history + the new user message). mcp.Run only appends
+// (the transient shaping guidance is never added to the returned slice), so out[baseLen:] is
+// exactly this turn's assistant/tool/answer messages. Scanning the whole output instead would,
+// for the Claude backend, re-read the prior turns' tool_use/tool_result that messagesWithTool-
+// History re-emits — re-persisting old exchanges and re-surfacing a prior image.
+func turnMessages(out []backend.Message, baseLen int) []backend.Message {
+	if baseLen < 0 {
+		baseLen = 0
+	}
+	if baseLen > len(out) {
+		baseLen = len(out)
+	}
+	return out[baseLen:]
+}
 
-// toolCallsFrom returns the tools the model called across the turn's rounds, in
-// order — the trail persisted (display-only) alongside the reasoning.
-func toolCallsFrom(msgs []backend.Message) []toolCall {
-	var calls []toolCall
+// toolExchange is one tool the model invoked this turn — its name, raw args, and the result
+// it returned — persisted (display-only) alongside the reasoning. The result is the basis for
+// the Claude tool_use/tool_result projection; the display shows only name + args.
+type toolExchange struct{ name, args, result string }
+
+// toolExchangesFrom pairs the turn's tool calls with their results, in call order, from the
+// loop's message list: an assistant message's tool_use blocks are the calls, and the tool
+// messages that follow carry each result (matched by tool-call id).
+func toolExchangesFrom(msgs []backend.Message) []toolExchange {
+	var ex []toolExchange
+	at := map[string]int{} // tool-call id → index in ex
 	for _, m := range msgs {
 		if m.Role == backend.RoleAssistant {
 			for _, tc := range m.ToolCalls {
-				calls = append(calls, toolCall{name: tc.Function.Name, args: tc.Function.Arguments})
+				at[tc.ID] = len(ex)
+				ex = append(ex, toolExchange{name: tc.Function.Name, args: tc.Function.Arguments})
+			}
+		}
+		if m.Role == backend.RoleTool {
+			if i, ok := at[m.ToolCallID]; ok {
+				ex[i].result = m.Content
 			}
 		}
 	}
-	return calls
+	return ex
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

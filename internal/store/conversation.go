@@ -6,6 +6,7 @@ package store
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -35,7 +36,8 @@ type Entry struct {
 	ID      string    `json:"id"`
 	Kind    EntryKind `json:"kind"`
 	Role    string    `json:"role,omitempty"` // msg: user|assistant|system|tool
-	Name    string    `json:"name,omitempty"` // toolcall: the tool the model used
+	Name    string    `json:"name,omitempty"`   // toolcall: the tool the model used
+	Result  string    `json:"result,omitempty"` // toolcall: the tool's result — the basis for the Claude tool_use/tool_result projection (display drops it, so the trail looks the same)
 	Time    time.Time `json:"time"`
 	Content string    `json:"content"`
 
@@ -103,15 +105,18 @@ func (s *Store) AppendReasoning(id, reasoning string) error {
 	return s.appendTrail(id, Entry{Kind: KindReasoning, Content: reasoning})
 }
 
-// AppendToolUse appends a display-only entry recording that the model used the
-// named tool, with its raw arguments as the body (shown as "used <name>" with the
-// args on hover, on reopen). Display-only: Project excludes it, so it never
-// re-enters the prompt.
-func (s *Store) AppendToolUse(id, name, arguments string) error {
+// AppendToolUse appends a display-only entry recording that the model used the named
+// tool, with its raw arguments as the body and the tool's result (when captured) in
+// Result. Display-only: Project excludes it, so the stripped (small-model) prompt never
+// sees it; the Claude projection re-emits it as tool_use/tool_result so a disciplined
+// model can stand behind its prior tool-backed answer. result may be "" (not captured).
+// Persisting it is unconditional — the basis a future capable local model would reuse by
+// opting into the same projection.
+func (s *Store) AppendToolUse(id, name, arguments, result string) error {
 	if strings.TrimSpace(name) == "" {
 		return nil
 	}
-	return s.appendTrail(id, Entry{Kind: KindToolCall, Name: name, Content: arguments})
+	return s.appendTrail(id, Entry{Kind: KindToolCall, Name: name, Content: arguments, Result: result})
 }
 
 // appendTrail writes a display-only trail entry (reasoning or tool use): it fills
@@ -508,8 +513,14 @@ func rawMarker(e Entry) string {
 			e.ID, e.Time.UTC().Format(time.RFC3339))
 	}
 	if e.Kind == KindToolCall {
-		return fmt.Sprintf("<!-- llamingo:toolcall id=%s name=%s t=%s -->",
+		m := fmt.Sprintf("<!-- llamingo:toolcall id=%s name=%s t=%s",
 			e.ID, e.Name, e.Time.UTC().Format(time.RFC3339))
+		if e.Result != "" {
+			// base64 so the (multi-line, arbitrary) result stays a single whitespace-free
+			// marker attribute; the display ignores it, the Claude projection decodes it.
+			m += " result=" + base64.StdEncoding.EncodeToString([]byte(e.Result))
+		}
+		return m + " -->"
 	}
 	marker := fmt.Sprintf("<!-- llamingo:msg id=%s role=%s t=%s",
 		e.ID, e.Role, e.Time.UTC().Format(time.RFC3339))
@@ -579,6 +590,11 @@ func parseConversation(data []byte) (string, []Entry) {
 				e.SummaryTokens = atoi(attrs["summary"])
 			} else if e.Kind == KindToolCall {
 				e.Name = attrs["name"]
+				if r := attrs["result"]; r != "" {
+					if b, derr := base64.StdEncoding.DecodeString(r); derr == nil {
+						e.Result = string(b)
+					}
+				}
 			} else {
 				e.Role = attrs["role"]
 				e.TokPerSec = atof(attrs["tps"])
