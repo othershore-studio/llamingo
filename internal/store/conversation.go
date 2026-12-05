@@ -6,6 +6,7 @@ package store
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -512,8 +513,14 @@ func rawMarker(e Entry) string {
 			e.ID, e.Time.UTC().Format(time.RFC3339))
 	}
 	if e.Kind == KindToolCall {
-		return fmt.Sprintf("<!-- llamingo:toolcall id=%s name=%s t=%s -->",
+		m := fmt.Sprintf("<!-- llamingo:toolcall id=%s name=%s t=%s",
 			e.ID, e.Name, e.Time.UTC().Format(time.RFC3339))
+		if e.Result != "" {
+			// base64 so the (multi-line, arbitrary) result stays a single whitespace-free
+			// marker attribute; the display ignores it, the Claude projection decodes it.
+			m += " result=" + base64.StdEncoding.EncodeToString([]byte(e.Result))
+		}
+		return m + " -->"
 	}
 	marker := fmt.Sprintf("<!-- llamingo:msg id=%s role=%s t=%s",
 		e.ID, e.Role, e.Time.UTC().Format(time.RFC3339))
@@ -583,6 +590,11 @@ func parseConversation(data []byte) (string, []Entry) {
 				e.SummaryTokens = atoi(attrs["summary"])
 			} else if e.Kind == KindToolCall {
 				e.Name = attrs["name"]
+				if r := attrs["result"]; r != "" {
+					if b, derr := base64.StdEncoding.DecodeString(r); derr == nil {
+						e.Result = string(b)
+					}
+				}
 			} else {
 				e.Role = attrs["role"]
 				e.TokPerSec = atof(attrs["tps"])
