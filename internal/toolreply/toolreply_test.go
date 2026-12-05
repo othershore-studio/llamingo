@@ -149,6 +149,31 @@ func TestRecoverToolImages(t *testing.T) {
 	}
 }
 
+func TestRecoverToolImagesPrefersImageTool(t *testing.T) {
+	cat := "![generated image](attachments/cat.png)"
+	weather := "![weather in Quito](http://host/w.png)"
+	// A parallel turn: generate_image (the requested cat) AND a weather tool whose card is
+	// itself an image URL. The weather result comes last, so a plain backward scan would grab
+	// it — the requested cat must win, and the incidental card must not be surfaced.
+	msgs := []backend.Message{
+		{Role: backend.RoleUser, Content: "generate an image of a cat"},
+		{Role: backend.RoleAssistant, ToolCalls: []backend.ToolCall{
+			{ID: "img1", Type: "function", Function: backend.FunctionCall{Name: "generate_image"}},
+			{ID: "wx1", Type: "function", Function: backend.FunctionCall{Name: "get_forecast"}},
+		}},
+		{Role: backend.RoleTool, Content: "Image generated with DreamShaperXL (seed 1, 30s): " + cat, ToolCallID: "img1"},
+		{Role: backend.RoleTool, Content: `{"status":"ok","card_markdown":"` + weather + `"}`, ToolCallID: "wx1"},
+		{Role: backend.RoleAssistant, Content: "Here's a cat."},
+	}
+	got := RecoverToolImages("Here's a cat.", msgs, "generate_image")
+	if !strings.Contains(got, cat) {
+		t.Errorf("want the generated cat recovered, got %q", got)
+	}
+	if strings.Contains(got, weather) {
+		t.Errorf("the incidental weather card must not be surfaced, got %q", got)
+	}
+}
+
 func TestSurfaceImageDenial(t *testing.T) {
 	deniedTurn := []backend.Message{
 		{Role: backend.RoleAssistant, ToolCalls: []backend.ToolCall{{ID: "1"}}},
