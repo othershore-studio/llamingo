@@ -590,7 +590,7 @@
       const d = await apiFetch('/api/connections').then((r) => r.json())
       activeUrl = d.activeUrl ?? ''
       activeConnId = d.activeId ?? ''
-      connections = (d.connections ?? []).map((c) => ({ ...c, id: c.id || newConnId(), _id: connId++ }))
+      connections = (d.connections ?? []).map((c) => ({ ...c, backend: c.backend || 'llama', model: c.model || '', id: c.id || newConnId(), _id: connId++ }))
     } catch {
       connections = []
     }
@@ -599,22 +599,23 @@
     await apiFetch('/api/connections', {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ connections: connections.map((c) => ({ id: c.id, name: (c.name || '').trim(), url: (c.url || '').trim(), token: (c.token || '').trim(), temperature: numOrNull(c.temperature), minP: numOrNull(c.minP), systemPrompt: (c.systemPrompt || '').trim() })) }),
+      body: JSON.stringify({ connections: connections.map((c) => ({ id: c.id, name: (c.name || '').trim(), url: (c.url || '').trim(), token: (c.token || '').trim(), temperature: numOrNull(c.temperature), minP: numOrNull(c.minP), systemPrompt: (c.systemPrompt || '').trim(), backend: c.backend || 'llama', model: (c.model || '').trim() })) }),
     })
   }
   function addConnection() {
-    connections = [...connections, { id: newConnId(), name: '', url: '', token: '', temperature: null, minP: null, systemPrompt: '', _id: connId++ }]
+    connections = [...connections, { id: newConnId(), name: '', url: '', token: '', temperature: null, minP: null, systemPrompt: '', backend: 'llama', model: '', _id: connId++ }]
   }
   function removeConnection(c) {
     connections = connections.filter((x) => x !== c)
   }
   async function activateConnection(c) {
     const url = (c.url || '').trim()
-    if (!url) return
+    const backend = c.backend || 'llama'
+    if (!url && backend !== 'anthropic') return // a Claude connection may omit the URL (the API base defaults)
     await apiFetch('/api/connections/activate', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: c.id, url, token: (c.token || '').trim(), temperature: numOrNull(c.temperature), minP: numOrNull(c.minP), systemPrompt: (c.systemPrompt || '').trim() }),
+      body: JSON.stringify({ id: c.id, url, token: (c.token || '').trim(), temperature: numOrNull(c.temperature), minP: numOrNull(c.minP), systemPrompt: (c.systemPrompt || '').trim(), backend, model: (c.model || '').trim() }),
     })
     activeConnId = c.id
     activeUrl = url
@@ -1865,20 +1866,32 @@
             <div class="imgmodels-hint muted">One server serves one model, so the active connection is your model. Set temp / min_p to turn one server into personas — a low-temp "Coder", a high-temp "Creative"; blank = the model's default. Pick the active one (the dot) here or from the status bar.</div>
             <ul class="imgmodels-list">
               {#each connections as c (c._id)}
+                {@const isClaude = c.backend === 'anthropic'}
                 <li class="mcpserver">
                   <div class="mcpserver-head">
                     <label class="conn-radio" title={isActiveConn(c) ? 'Active connection' : 'Make this the active connection'}>
                       <input type="radio" name="activeconn" checked={isActiveConn(c)} onchange={() => activateConnection(c)} />
                     </label>
                     <input class="field mcp-name" placeholder="name" bind:value={c.name} />
+                    <select class="field conn-backend" bind:value={c.backend} title="Which engine this connection talks to">
+                      <option value="llama">Local llama</option>
+                      <option value="anthropic">Claude (Anthropic)</option>
+                    </select>
                     <button class="imgmodel-exp" title="Remove connection" onclick={() => removeConnection(c)}>✕</button>
                   </div>
-                  <input class="field" placeholder="http://localhost:8080" bind:value={c.url} />
-                  <input class="field" type="password" placeholder="Bearer token — optional (for an auth proxy)" bind:value={c.token} />
-                  <div class="conn-sampling">
-                    <label>temp <input class="field conn-num" type="number" step="0.1" min="0" max="2" placeholder="default" bind:value={c.temperature} /></label>
-                    <label>min_p <input class="field conn-num" type="number" step="0.01" min="0" max="1" placeholder="default" bind:value={c.minP} /></label>
-                  </div>
+                  {#if isClaude}
+                    <input class="field" placeholder="API base — optional (default api.anthropic.com)" bind:value={c.url} />
+                    <input class="field" type="password" placeholder="Anthropic API key" bind:value={c.token} />
+                    <input class="field" placeholder="model — optional (default claude-haiku-5-5)" bind:value={c.model} />
+                    <div class="conn-cloud">⚠ This connection leaves your machine — your conversation is sent to Anthropic's cloud. Sampling (temp / min_p) doesn't apply; the system prompt is its persona.</div>
+                  {:else}
+                    <input class="field" placeholder="http://localhost:8080" bind:value={c.url} />
+                    <input class="field" type="password" placeholder="Bearer token — optional (for an auth proxy)" bind:value={c.token} />
+                    <div class="conn-sampling">
+                      <label>temp <input class="field conn-num" type="number" step="0.1" min="0" max="2" placeholder="default" bind:value={c.temperature} /></label>
+                      <label>min_p <input class="field conn-num" type="number" step="0.01" min="0" max="1" placeholder="default" bind:value={c.minP} /></label>
+                    </div>
+                  {/if}
                   <textarea class="field conn-prompt" rows="2" placeholder="System prompt — optional (this persona's instructions)" bind:value={c.systemPrompt}></textarea>
                 </li>
               {/each}
@@ -2943,6 +2956,19 @@
   .conn-radio {
     display: inline-flex;
     align-items: center;
+  }
+  .conn-backend {
+    flex-shrink: 0;
+    max-width: 150px;
+    padding: 6px 8px;
+  }
+  .conn-cloud {
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--clay);
+    border-left: 2px solid var(--clay);
+    padding: 4px 0 4px 8px;
+    margin-top: 2px;
   }
   .summary-mark summary {
     color: var(--clay);
