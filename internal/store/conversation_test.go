@@ -310,7 +310,7 @@ func TestToolUseIsDisplayOnly(t *testing.T) {
 	if err := s.AppendReasoning(c.ID, "I'll call generate_image."); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AppendToolUse(c.ID, "generate_image", `{"prompt":"a rainy day"}`); err != nil {
+	if err := s.AppendToolUse(c.ID, "generate_image", `{"prompt":"a rainy day"}`, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.AppendMessage(c.ID, "assistant", "Here's your cat!"); err != nil {

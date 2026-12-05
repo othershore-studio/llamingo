@@ -475,7 +475,7 @@ func (s *Session) Turn(ctx context.Context, input string, onDelta func(backend.D
 	}
 	var toolNames []string
 	for _, tc := range toolCallsOf(out) {
-		_ = s.st.AppendToolUse(s.convID, tc.name, tc.args)
+		_ = s.st.AppendToolUse(s.convID, tc.name, tc.args, "") // TUI doesn't capture tool results yet; the Claude tool-history projection is httpapi-only for now
 		toolNames = append(toolNames, tc.name)
 	}
 	s.lastTools = toolNames
