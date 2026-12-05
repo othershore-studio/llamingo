@@ -467,7 +467,7 @@ func (s *Session) Turn(ctx context.Context, input string, onDelta func(backend.D
 	// Shape the saved answer like the desktop does (internal/toolreply): strip ReAct
 	// scratch, and recover an image from the tool result when the model forgot to show it —
 	// so the image reference lands in the log and the picture also shows in the desktop.
-	answer := toolreply.SurfaceImageDenial(toolreply.RecoverToolImages(toolreply.StripLeadingToolBlob(finalAssistant(out)), out), out)
+	answer := toolreply.SurfaceImageDenial(toolreply.RecoverToolImages(toolreply.StripLeadingToolBlob(finalAssistant(out)), out, imagegen.ToolName), out)
 	s.msgs = append(s.msgs, backend.Message{Role: backend.RoleAssistant, Content: answer})
 
 	if think.Len() > 0 {
