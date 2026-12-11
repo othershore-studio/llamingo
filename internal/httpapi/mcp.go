@@ -22,8 +22,8 @@ type mcpServerView struct {
 	URL       string `json:"url"`
 	Header    string `json:"header"`
 	Editable  bool   `json:"editable"`
-	Connected bool   `json:"connected"`
-	Scope     string `json:"scope"` // "global" | "project"
+	Status    string `json:"status"` // "connecting" | "connected" | "unreachable"
+	Scope     string `json:"scope"`  // "global" | "project"
 }
 
 // mcpServersView lists the configured servers: the global ones, plus (when convID
@@ -32,11 +32,18 @@ type mcpServerView struct {
 // UI-editable; project servers (a repo file) and stdio servers are read-only.
 func (s *Server) mcpServersView(convID string) []mcpServerView {
 	gservers, _ := mcp.LoadServers(globalMCPPath(s.cfg.Root()))
-	out := scopeView(gservers, connectedNames(s.globalServers()), "global", true)
+	// Start the global connect if it hasn't run, but never wait on it: the list is
+	// built from the config file (instant) plus whatever status the background connect
+	// has reached ("connecting" until each server resolves). So a dead server can't
+	// freeze opening Settings; the UI re-polls this view as the statuses settle.
+	s.kickGlobalConnect()
+	out := scopeView(gservers, s.mcpStatusSnapshot(), mcpStatusConnecting, "global", true)
 	if convID != "" {
 		if root, ok, _ := s.st.ProjectRoot(convID); ok && root != "" {
 			pservers, _ := mcp.LoadServers(projectMCPPath(root))
-			out = append(out, scopeView(pservers, connectedNames(s.projectServers(root)), "project", false)...)
+			// Project servers connect synchronously (projectServers), so by here each is
+			// resolved: connected (in the registry), else unreachable.
+			out = append(out, scopeView(pservers, connectedStatus(s.projectServers(root)), mcpStatusUnreachable, "project", false)...)
 		}
 	}
 	return out
@@ -44,16 +51,20 @@ func (s *Server) mcpServersView(convID string) []mcpServerView {
 
 // scopeView turns a server map into views at one scope. editable applies only to
 // URL-based servers (stdio is always command-based, so file-managed).
-func scopeView(servers map[string]mcp.ServerConfig, connected map[string]bool, scope string, editable bool) []mcpServerView {
+func scopeView(servers map[string]mcp.ServerConfig, status map[string]string, defaultStatus, scope string, editable bool) []mcpServerView {
 	out := make([]mcpServerView, 0, len(servers))
 	for name, cfg := range servers {
+		st := status[name]
+		if st == "" {
+			st = defaultStatus
+		}
 		out = append(out, mcpServerView{
 			Name:      name,
 			Transport: cfg.Transport(),
 			URL:       cfg.URL,
 			Header:    cfg.Headers["Authorization"],
 			Editable:  editable && cfg.URL != "",
-			Connected: connected[name],
+			Status:    st,
 			Scope:     scope,
 		})
 	}
@@ -61,15 +72,17 @@ func scopeView(servers map[string]mcp.ServerConfig, connected map[string]bool, s
 	return out
 }
 
-// connectedNames is the set of server names currently connected in reg.
-func connectedNames(reg mcp.Registry) map[string]bool {
-	names := map[string]bool{}
+// connectedStatus marks each server currently connected in reg as "connected"; a name
+// absent from the result takes the caller's default status (so an attempted-but-failed
+// server shows "unreachable"). Used for project servers, which connect synchronously.
+func connectedStatus(reg mcp.Registry) map[string]string {
+	status := map[string]string{}
 	if sr, ok := reg.(*mcp.ServerRegistry); ok {
 		for _, g := range sr.ToolsByServer() {
-			names[g.Server] = true
+			status[g.Server] = mcpStatusConnected
 		}
 	}
-	return names
+	return status
 }
 
 // GET /api/mcp[?conv=<id>] — the configured MCP servers for the Settings UI; with
