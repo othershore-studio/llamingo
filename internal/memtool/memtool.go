@@ -47,10 +47,10 @@ func NewTool(mem Memory, gate *permission.Gate) *Tool {
 func (t *Tool) Tools() []backend.ToolDef {
 	return []backend.ToolDef{{
 		Name: ToolName,
-		Description: "Replace your long-term personal memory with new content. " +
-			"The current memory is shown to you above — only call this if your new version " +
-			"actually differs from it, and write the complete new version, not a fragment. " +
-			"Use it for durable facts and preferences worth remembering across chats.",
+		Description: "Write your long-term personal memory — the complete new version, which " +
+			"overwrites the old. The current memory is shown to you above; only call this when your " +
+			"new version actually differs from it, and write the whole thing, not a fragment. " +
+			"Use it for durable facts and preferences worth carrying across chats.",
 		Parameters: json.RawMessage(`{"type":"object","properties":{` +
 			`"content":{"type":"string","description":"the complete new memory text"}},` +
 			`"required":["content"]}`),
@@ -85,7 +85,7 @@ func (t *Tool) Call(ctx context.Context, name, arguments string) (string, error)
 
 	allow, err := t.gate.Allow(ctx, permission.Request{
 		ToolID: "native:" + ToolName,
-		Label:  "update your personal memory",
+		Label:  "write to your personal memory",
 		Detail: a.Content,
 		Risk:   permission.RiskMedium,
 	})
@@ -96,11 +96,11 @@ func (t *Tool) Call(ctx context.Context, name, arguments string) (string, error)
 		// A refusal is a decision, not an error: return it as a result (not an
 		// exception the loop labels "tool error") so the model is told plainly the
 		// write did NOT happen and does not report success.
-		return "Not saved: you declined to update your personal memory. Do not tell the user it was saved.", nil
+		return "Not written: you declined, so your personal memory is unchanged. Do not tell the user it was written.", nil
 	}
 
 	if err := t.mem.WriteMemory(a.Content); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("memory updated (%d characters)", len(a.Content)), nil
+	return fmt.Sprintf("memory written (%d characters)", len(a.Content)), nil
 }

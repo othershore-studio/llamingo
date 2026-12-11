@@ -64,7 +64,7 @@ func TestWriteMemoryGated(t *testing.T) {
 }
 
 // A denial is surfaced as a result (not an error), so the model is told plainly
-// it was not saved; nothing is written.
+// it was not written; nothing is written.
 func TestDenialIsResultNotError(t *testing.T) {
 	mem := &fakeMem{}
 	tool, _ := newTool(mem, false)
@@ -77,8 +77,8 @@ func TestDenialIsResultNotError(t *testing.T) {
 		t.Errorf("memory written despite denial (writes=%d)", mem.writes)
 	}
 	low := strings.ToLower(out)
-	if !strings.Contains(low, "not saved") && !strings.Contains(low, "declin") {
-		t.Errorf("denial result = %q, want a clear 'not saved' message", out)
+	if !strings.Contains(low, "not written") && !strings.Contains(low, "declin") {
+		t.Errorf("denial result = %q, want a clear 'not written' message", out)
 	}
 }
 
