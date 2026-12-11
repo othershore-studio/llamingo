@@ -179,6 +179,34 @@ design: [`taita.md`](taita.md). Merged to `main`:
 Still a trusted-LAN/mesh posture: public (tunnel) exposure wants its own origin gate + backend-token hiding,
 and the remote-chat cache ("download, not sync") is still a live proxy — both in the v2 tail below.
 
+## Status (2026-12-10) — hardening, web-fetch, the Claude backend, and MCP-connect polish (v0.4.1 → v0.8.0)
+
+Steady post-Taita iteration, much of it driven by real small-model testing. Merged to `main` and released across
+v0.4.1 → v0.8.0:
+
+- **Small-model robustness (v0.4.1–v0.4.3)** — SSE now streams through reverse proxies (image-gen's permission
+  handshake survives NPM/buffering); small models stop confabulating `attachments/` image links; a tool call a small
+  model writes as a ReAct text blob is rescued into a real call; and live thinking no longer auto-expands once a tool
+  is running.
+- **Native web-fetch + a "lost in thought" guard (v0.5.0)** — a built-in `fetch` tool: an SSRF-guarded transport,
+  readability extraction + content-type routing, wired into the live tool loop, with a configurable output cap and the
+  User-Agent / max-chars exposed in Settings (web + CLI). Plus a wall-clock watchdog that ends a model stuck in a
+  never-ending (tool-less) stream, and a modal-drag fix.
+- **MCP tool-coaching (v0.6.0)** — `${ENV}` expansion in `mcp.json` (secrets stay out of the file) and each MCP
+  server's own `instructions` surfaced to the model, so a small model learns how to drive its tools.
+- **The opt-in Claude (Anthropic) backend (v0.7.0)** — a **second-class, opt-in** Anthropic Messages backend,
+  selectable per connection (web + TUI, marked "leaves your machine"), riding the same `Backend` seam as
+  `LlamaCppNative` — for testing and local↔frontier comparison, never the default (see
+  [`architecture.md`](architecture.md)). Plus a real `tool_use`/`tool_result` history for a history-auditing backend,
+  and a fix so a generated image still shows when a tool runs in parallel with another.
+- **MCP connect made non-blocking (v0.8.0)** — opening Settings no longer hangs on a dead or moved-away MCP server:
+  the list renders instantly from config and servers connect in the **background** with a live per-server status
+  (**connecting → connected / unreachable**), while a chat turn still waits for a fully-connected registry. Plus a
+  tool-wording consistency pass (the memory tool now uses one verb throughout).
+
+Still v1's shape — local-first, single-machine, with the optional Taita gateway for multi-user. The repo is public and
+lightly maintained.
+
 ## Backlog — surfaced by real-model testing (2026-10)
 
 Captured while using the app against the real model; none blocking, ordered loosely. **Most of the UI/UX items below
