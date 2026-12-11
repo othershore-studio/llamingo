@@ -215,9 +215,10 @@
   let imageError = $state('') // last fetch error, shown inline
   let toolsOpen = $state(false) // per-chat tools modal open?
   let toolGroups = $state([]) // per-chat tools: [{kind, name, tools:[{name, description, enabled}], _open}]
-  let mcpServers = $state([]) // Settings MCP servers: [{name, transport, url, header, editable, connected, _id}]
+  let mcpServers = $state([]) // Settings MCP servers: [{name, transport, url, header, editable, status, _id}]
   let mcpLoaded = $state(false) // did GET /api/mcp succeed? (guards save from wiping on a failed load)
   let mcpId = 0 // stable keys for MCP server rows
+  let mcpPollTimer = null // re-polls /api/mcp while any global server is still "connecting"
   let projectOpen = $state(false) // ⋮ Project surface (project/folder settings)
   let projectInProject = $state(false) // is the active chat a project session?
   let projectSystem = $state([]) // project system-tool defaults: [{name, description, enabled}]
@@ -760,10 +761,44 @@
       const d = await apiFetch('/api/mcp').then((r) => r.json())
       mcpServers = prepMCP(d.servers)
       mcpLoaded = true
+      startMcpPolling() // servers connect in the background; refresh their status as they resolve
     } catch {
       mcpServers = []
       mcpLoaded = false
     }
+  }
+  // While any global server is still "connecting", re-poll /api/mcp and merge the fresh
+  // status into existing rows BY NAME — never replacing the array, so a row the user is
+  // editing (and its focus) is left untouched.
+  async function refreshMcpStatus() {
+    try {
+      const d = await apiFetch('/api/mcp').then((r) => r.json())
+      const byName = {}
+      for (const sv of d.servers ?? []) byName[sv.name] = sv.status
+      for (const row of mcpServers) {
+        if (row.name in byName) row.status = byName[row.name]
+      }
+    } catch {}
+  }
+  function stopMcpPolling() {
+    if (mcpPollTimer) {
+      clearTimeout(mcpPollTimer)
+      mcpPollTimer = null
+    }
+  }
+  function startMcpPolling() {
+    stopMcpPolling()
+    let tries = 0
+    const tick = async () => {
+      mcpPollTimer = null
+      if (!settingsOpen || tries++ > 12) return
+      if (!mcpServers.some((s) => s.status === 'connecting')) return
+      await refreshMcpStatus()
+      if (settingsOpen && mcpServers.some((s) => s.status === 'connecting')) {
+        mcpPollTimer = setTimeout(tick, 1000)
+      }
+    }
+    if (mcpServers.some((s) => s.status === 'connecting')) mcpPollTimer = setTimeout(tick, 1000)
   }
   async function saveMCP() {
     if (!mcpLoaded) return // a failed load must not wipe the configured servers
@@ -777,7 +812,7 @@
     })
   }
   function addMCPServer() {
-    mcpServers = [...mcpServers, { _id: mcpId++, name: '', url: '', header: '', transport: 'http', editable: true, connected: false }]
+    mcpServers = [...mcpServers, { _id: mcpId++, name: '', url: '', header: '', transport: 'http', editable: true, status: '' }]
   }
   function removeMCPServer(sv) {
     mcpServers = mcpServers.filter((x) => x !== sv)
@@ -1774,7 +1809,7 @@
                   {#each projectMcp as sv (sv.name)}
                     <li class="mcpserver">
                       <div class="mcpserver-head">
-                        <span class="conn-dot" class:on={sv.connected} title={sv.connected ? 'connected' : 'not connected'}></span>
+                        <span class="conn-dot" class:on={sv.status === 'connected'} class:connecting={sv.status === 'connecting'} title={sv.status || 'not connected'}></span>
                         <span class="mcp-name-ro">{sv.name}</span>
                         <span class="muted">{sv.transport}</span>
                       </div>
@@ -2006,7 +2041,7 @@
                 <li class="mcpserver">
                   {#if sv.editable}
                     <div class="mcpserver-head">
-                      <span class="conn-dot" class:on={sv.connected} title={sv.connected ? 'connected' : 'not connected'}></span>
+                      <span class="conn-dot" class:on={sv.status === 'connected'} class:connecting={sv.status === 'connecting'} title={sv.status || 'not connected'}></span>
                       <input class="field mcp-name" placeholder="name" bind:value={sv.name} />
                       <button class="imgmodel-exp" title="Remove server" onclick={() => removeMCPServer(sv)}>✕</button>
                     </div>
@@ -2014,7 +2049,7 @@
                     <input class="field" placeholder="Authorization header — optional (e.g. Bearer …)" bind:value={sv.header} />
                   {:else}
                     <div class="mcpserver-head">
-                      <span class="conn-dot" class:on={sv.connected} title={sv.connected ? 'connected' : 'not connected'}></span>
+                      <span class="conn-dot" class:on={sv.status === 'connected'} class:connecting={sv.status === 'connecting'} title={sv.status || 'not connected'}></span>
                       <span class="mcp-name-ro">{sv.name}</span>
                       <span class="muted">{sv.transport} — edit in mcp.json</span>
                     </div>
@@ -3237,6 +3272,19 @@
   }
   .conn-dot.on {
     background: var(--ok);
+  }
+  .conn-dot.connecting {
+    background: var(--warn, #c8a21a);
+    animation: conn-pulse 1s ease-in-out infinite;
+  }
+  @keyframes conn-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.35;
+    }
   }
   .modal-backdrop {
     position: fixed;

@@ -47,8 +47,11 @@ type Server struct {
 	// Global MCP servers are connected lazily and reused across chats; the registry
 	// is rebuilt in place when the MCP config changes, so edits apply without an
 	// app restart (see reloadGlobalServers).
-	mcpMu     sync.Mutex
-	mcpGlobal mcp.Registry
+	mcpMu         sync.Mutex
+	mcpCond       *sync.Cond        // broadcasts when a background global connect finishes
+	mcpGlobal     mcp.Registry      // connected global registry; nil until the first connect finishes
+	mcpStatus     map[string]string // global server name -> "connecting"|"connected"|"unreachable"
+	mcpConnecting bool              // a background global connect is in flight
 	// Per-project MCP servers (from each project's own .mcp.json), keyed by the
 	// project's working folder and invalidated by the file's mtime — so a project's
 	// servers connect per project, and an edit applies without a restart.
@@ -94,6 +97,7 @@ func New(be backend.Backend, st *store.Store, opts ...Option) *Server {
 		projectRegs: map[string]*projectReg{},
 		fileReads:   map[string]map[string]bool{},
 	}
+	s.mcpCond = sync.NewCond(&s.mcpMu)
 	for _, opt := range opts {
 		opt(s)
 	}

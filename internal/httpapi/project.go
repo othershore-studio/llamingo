@@ -41,7 +41,7 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 
 	// The project's own MCP servers, read-only (file-managed).
 	pservers, _ := mcp.LoadServers(projectMCPPath(root))
-	pmcp := scopeView(pservers, connectedNames(s.projectServers(root)), "project", false)
+	pmcp := scopeView(pservers, connectedStatus(s.projectServers(root)), mcpStatusUnreachable, "project", false)
 
 	show, _ := s.st.ProjectShowWorkingDir(root)
 

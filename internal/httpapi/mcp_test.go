@@ -23,6 +23,7 @@ type mcpResp struct {
 		URL      string `json:"url"`
 		Header   string `json:"header"`
 		Editable bool   `json:"editable"`
+		Status   string `json:"status"`
 		Scope    string `json:"scope"`
 	} `json:"servers"`
 }

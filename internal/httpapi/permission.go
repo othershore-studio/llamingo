@@ -328,25 +328,87 @@ func (s *Server) locationSetting() string {
 	return ""
 }
 
-// globalServers connects the user's global MCP servers once and caches the
-// result. Global servers are user-authored, so they run trusted (no per-call
-// prompt); a server that fails to start is logged and skipped rather than
-// breaking chat.
+// MCP connection states reported to the Settings UI per global server.
+const (
+	mcpStatusConnecting  = "connecting"
+	mcpStatusConnected   = "connected"
+	mcpStatusUnreachable = "unreachable"
+)
+
+// globalServers returns the connected global MCP registry for a turn, waiting for the
+// one-time background connect to finish if it is still in flight. A turn needs the
+// tools, so this blocks the caller until the registry is ready — bounded by the
+// per-server connect timeout. The Settings view does NOT use this (it would hang on a
+// dead server); it reads per-server status without blocking, see mcpServersView.
 func (s *Server) globalServers() mcp.Registry {
+	s.kickGlobalConnect()
 	s.mcpMu.Lock()
 	defer s.mcpMu.Unlock()
-	if s.mcpGlobal == nil {
-		s.mcpGlobal = s.connectGlobalServers()
+	for s.mcpGlobal == nil {
+		s.mcpCond.Wait()
 	}
 	return s.mcpGlobal
 }
 
-// mcpConnectTimeout bounds one server's connect handshake (initialize + tools/list)
-// so a moved-away or powered-off server fails fast and is skipped, not left to hang
-// the caller. Opening Settings lazily connects the global servers (mcpServersView ->
-// connectedNames -> globalServers), so without this a dead server froze the Settings
-// window on the OS-level TCP timeout ("takes forever to open"). Runtime tool calls use
-// the turn's own context and stay unbounded, so a legitimately slow tool is not capped.
+// kickGlobalConnect starts the one-time background connect of the global MCP servers
+// if it has not run and is not already running, then returns immediately. It seeds
+// each configured server's status as "connecting" so the Settings list renders at once
+// (never waiting on a dead server); globalServers waits on the result for a turn.
+func (s *Server) kickGlobalConnect() {
+	s.mcpMu.Lock()
+	defer s.mcpMu.Unlock()
+	if s.mcpGlobal != nil || s.mcpConnecting {
+		return
+	}
+	s.mcpConnecting = true
+	servers, _ := mcp.Load(globalMCPPath(s.cfg.Root()), "")
+	s.mcpStatus = make(map[string]string, len(servers))
+	for _, srv := range servers {
+		s.mcpStatus[srv.Name] = mcpStatusConnecting
+	}
+	go s.runGlobalConnect()
+}
+
+// runGlobalConnect does the connect off the lock (so a dead server's timeout never
+// blocks a status read), then publishes the registry and wakes any turn waiting in
+// globalServers.
+func (s *Server) runGlobalConnect() {
+	reg := s.connectGlobalServers()
+	s.mcpMu.Lock()
+	s.mcpGlobal = reg
+	s.mcpConnecting = false
+	s.mcpCond.Broadcast()
+	s.mcpMu.Unlock()
+}
+
+// setMCPStatus records one global server's connect status (read non-blocking by the
+// Settings view). Called from the background connect, so it holds the lock only briefly.
+func (s *Server) setMCPStatus(name, status string) {
+	s.mcpMu.Lock()
+	if s.mcpStatus == nil {
+		s.mcpStatus = map[string]string{}
+	}
+	s.mcpStatus[name] = status
+	s.mcpMu.Unlock()
+}
+
+// mcpStatusSnapshot copies the current per-server global connect status for the view.
+func (s *Server) mcpStatusSnapshot() map[string]string {
+	s.mcpMu.Lock()
+	defer s.mcpMu.Unlock()
+	out := make(map[string]string, len(s.mcpStatus))
+	for k, v := range s.mcpStatus {
+		out[k] = v
+	}
+	return out
+}
+
+// mcpConnectTimeout bounds one server's connect handshake (initialize + tools/list) so
+// a moved-away or powered-off server fails fast and resolves to "unreachable" in bounded
+// time rather than hanging. The global connect runs in the background (kickGlobalConnect),
+// so the Settings list never waits on it; a turn waiting in globalServers is bounded by
+// this too. Runtime tool calls use the turn's own context and stay unbounded, so a
+// legitimately slow tool is not capped.
 const mcpConnectTimeout = 8 * time.Second
 
 // connectGlobalServers builds a registry of the user's global MCP servers, each
@@ -362,6 +424,7 @@ func (s *Server) connectGlobalServers() *mcp.ServerRegistry {
 		c, err := mcp.Connect(srv)
 		if err != nil {
 			log.Printf("mcp: connect %q: %v", srv.Name, err)
+			s.setMCPStatus(srv.Name, mcpStatusUnreachable)
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), mcpConnectTimeout)
@@ -370,23 +433,29 @@ func (s *Server) connectGlobalServers() *mcp.ServerRegistry {
 		if err != nil {
 			log.Printf("mcp: add %q: %v", srv.Name, err)
 			_ = c.Close()
+			s.setMCPStatus(srv.Name, mcpStatusUnreachable)
 			continue
 		}
 		log.Printf("mcp: connected global server %q", srv.Name)
+		s.setMCPStatus(srv.Name, mcpStatusConnected)
 	}
 	return reg
 }
 
-// reloadGlobalServers rebuilds the global MCP registry from the current config —
-// closing the old connections and reconnecting — so a config edit (add / edit /
-// remove a server) applies on the next turn without an app restart.
+// reloadGlobalServers drops the cached global registry and starts a fresh background
+// connect from the current config, so a config edit (add / edit / remove a server)
+// applies without an app restart — and without blocking the Settings save on the
+// reconnect; the per-server status refreshes as the servers resolve.
 func (s *Server) reloadGlobalServers() {
 	s.mcpMu.Lock()
-	defer s.mcpMu.Unlock()
 	if old, ok := s.mcpGlobal.(*mcp.ServerRegistry); ok {
 		old.Close()
 	}
-	s.mcpGlobal = s.connectGlobalServers()
+	s.mcpGlobal = nil
+	s.mcpConnecting = false
+	s.mcpStatus = nil
+	s.mcpMu.Unlock()
+	s.kickGlobalConnect()
 }
 
 // projectReg is a project's connected MCP servers plus the mtime of the .mcp.json
