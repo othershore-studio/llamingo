@@ -341,6 +341,14 @@ func (s *Server) globalServers() mcp.Registry {
 	return s.mcpGlobal
 }
 
+// mcpConnectTimeout bounds one server's connect handshake (initialize + tools/list)
+// so a moved-away or powered-off server fails fast and is skipped, not left to hang
+// the caller. Opening Settings lazily connects the global servers (mcpServersView ->
+// connectedNames -> globalServers), so without this a dead server froze the Settings
+// window on the OS-level TCP timeout ("takes forever to open"). Runtime tool calls use
+// the turn's own context and stay unbounded, so a legitimately slow tool is not capped.
+const mcpConnectTimeout = 8 * time.Second
+
 // connectGlobalServers builds a registry of the user's global MCP servers, each
 // connected; a failure is logged and skipped, not fatal. Global servers are
 // user-authored and trusted, so the gate is unused here.
@@ -356,7 +364,10 @@ func (s *Server) connectGlobalServers() *mcp.ServerRegistry {
 			log.Printf("mcp: connect %q: %v", srv.Name, err)
 			continue
 		}
-		if err := reg.Add(context.Background(), srv, c); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), mcpConnectTimeout)
+		err = reg.Add(ctx, srv, c)
+		cancel()
+		if err != nil {
 			log.Printf("mcp: add %q: %v", srv.Name, err)
 			_ = c.Close()
 			continue
@@ -427,7 +438,10 @@ func (s *Server) connectProjectServers(root string) *mcp.ServerRegistry {
 			log.Printf("mcp: connect project %q: %v", srv.Name, err)
 			continue
 		}
-		if err := reg.Add(context.Background(), srv, c); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), mcpConnectTimeout)
+		err = reg.Add(ctx, srv, c)
+		cancel()
+		if err != nil {
 			log.Printf("mcp: add project %q: %v", srv.Name, err)
 			_ = c.Close()
 			continue
