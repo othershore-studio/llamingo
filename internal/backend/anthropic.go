@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/othershore-studio/llamingo/internal/debuglog"
 )
 
 // Anthropic talks to the Anthropic Messages API (/v1/messages) as a SECOND,
@@ -251,6 +253,10 @@ func (a *Anthropic) ChatStream(ctx context.Context, req ChatRequest, fn func(Del
 	if err != nil {
 		return err
 	}
+	// The raw request we send to the Messages API — the faithful debug payload, paired
+	// with the loop's response by the exchange id (a no-op when debug is off). No sampler
+	// here: this backend ignores temperature/min_p (see SetSampling).
+	debuglog.Record(ctx, debuglog.ChannelLlama, debuglog.KindRequest, debuglog.ExchangeID(ctx), body)
 
 	// Watchdog against a silently dropped connection: if no data arrives for
 	// a.idleTimeout, cancel the request so the read returns with a clear error

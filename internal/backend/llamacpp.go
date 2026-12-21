@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/othershore-studio/llamingo/internal/debuglog"
 )
 
 // LlamaCppNative talks to a llama.cpp `llama-server` over its native endpoints
@@ -220,6 +222,11 @@ func (l *LlamaCppNative) ChatStream(ctx context.Context, req ChatRequest, fn fun
 	if minP != nil {
 		body["min_p"] = *minP
 	}
+	// Record the raw request we actually send — the faithful debug payload (sampler,
+	// stream options, and wire-shaped tools included), paired with the loop's response
+	// by the exchange id. A no-op when debug is off; messages carry no bulk (images are
+	// refs, not base64), so recording the whole body is safe.
+	debuglog.Record(ctx, debuglog.ChannelLlama, debuglog.KindRequest, debuglog.ExchangeID(ctx), body)
 	// Watchdog against a silently dead backend: a shared-GPU image load can OOM
 	// llama-server mid-turn, after which the stream read below would block forever
 	// and freeze the turn. If no data arrives for l.idleTimeout, cancel the request
