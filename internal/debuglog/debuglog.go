@@ -70,6 +70,22 @@ func NewID() string {
 	return time.Now().UTC().Format("20060102T150405.000") + "-" + hex.EncodeToString(b[:])
 }
 
+type exchangeKey struct{}
+
+// WithExchangeID carries the id a backend should log its raw REQUEST under, so the
+// request it actually sends over the wire pairs with the loop's RESPONSE record (same
+// id → adjacent files). The tool loop sets it before ChatStream; the backend reads it
+// with ExchangeID. When unset (debug off), the backend's Record is a no-op anyway.
+func WithExchangeID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, exchangeKey{}, id)
+}
+
+// ExchangeID returns the id set by WithExchangeID, or "" if none.
+func ExchangeID(ctx context.Context) string {
+	id, _ := ctx.Value(exchangeKey{}).(string)
+	return id
+}
+
 type record struct {
 	Time    string `json:"time"` // actual write time (a response's differs from its id's time)
 	Channel string `json:"channel"`

@@ -43,6 +43,8 @@ func Run(ctx context.Context, be backend.Backend, reg Registry, msgs []backend.M
 	for round := 0; round < maxRounds; round++ {
 		var content strings.Builder
 		var toolCalls []backend.ToolCall
+		var usage *backend.Usage
+		var timings *backend.Timings
 
 		tools := reg.Tools()
 		// On the round right after a tool produced a user-facing image, steer the
@@ -50,9 +52,10 @@ func Run(ctx context.Context, be backend.Backend, reg Registry, msgs []backend.M
 		// transient — sent this round, not appended to msgs — so it never persists
 		// in the conversation or stacks across rounds.
 		reqMsgs := withShapingGuidance(msgs)
+		// The backend logs the RAW request it sends (the body — sampler and all) under
+		// this id; we log the response under the same id so the pair sorts together.
 		llamaID := debuglog.NewID()
-		debuglog.Record(ctx, debuglog.ChannelLlama, debuglog.KindRequest, llamaID, map[string]any{"messages": reqMsgs, "tools": tools, "templateKwargs": templateKwargs})
-		err := be.ChatStream(ctx, backend.ChatRequest{Messages: reqMsgs, Tools: tools, TemplateKwargs: templateKwargs}, func(d backend.Delta) error {
+		err := be.ChatStream(debuglog.WithExchangeID(ctx, llamaID), backend.ChatRequest{Messages: reqMsgs, Tools: tools, TemplateKwargs: templateKwargs}, func(d backend.Delta) error {
 			if d.Content != "" {
 				content.WriteString(d.Content)
 			}
@@ -63,6 +66,7 @@ func Run(ctx context.Context, be backend.Backend, reg Registry, msgs []backend.M
 			}
 			if d.Done {
 				toolCalls = d.ToolCalls
+				usage, timings = d.Usage, d.Timings
 			}
 			return nil
 		})
@@ -88,7 +92,7 @@ func Run(ctx context.Context, be backend.Backend, reg Registry, msgs []backend.M
 		msgs = append(msgs, assistant)
 		// Log the raw model output alongside the (possibly rescued) tool calls, so a
 		// rescued turn is visible: content is the blob, toolCalls is non-empty.
-		debuglog.Record(ctx, debuglog.ChannelLlama, debuglog.KindResponse, llamaID, map[string]any{"content": raw, "toolCalls": toolCalls})
+		debuglog.Record(ctx, debuglog.ChannelLlama, debuglog.KindResponse, llamaID, map[string]any{"content": raw, "toolCalls": toolCalls, "usage": usage, "timings": timings})
 
 		if len(toolCalls) == 0 {
 			return msgs, nil // the model answered without calling a tool
