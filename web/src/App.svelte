@@ -116,16 +116,20 @@
   let spinnerFrame = $state(0)
   let workingWord = $state(WORKING_WORDS[0])
   let toolRunning = $state(false) // a tool is executing — keep the indicator up even when narration is shown
+  let troubled = $state(false) // the turn has run long enough that it may be stuck — a gentle heads-up before the watchdog
   $effect(() => {
     if (!streaming) {
       spinnerFrame = 0
+      troubled = false
       return
     }
     workingWord = pickWord()
+    troubled = false
     let i = 0, t = 0
     const id = setInterval(() => {
       spinnerFrame = i = (i + 1) % SPINNER.length
       if (++t % 375 === 0) workingWord = pickWord() // rotate the word ~every 30s
+      if (t === 1125) troubled = true // ~90s (1125×80ms): running long, may be "lost in thought" (the watchdog stops it at 5 min)
     }, 80)
     return () => clearInterval(id)
   })
@@ -1547,7 +1551,7 @@
                  even runs, so an expanded panel shows it mid-generation. It stays collapsed
                  (click to open), and a reopened chat is unaffected (streaming is false). -->
             <details class="thinking" open={streaming && i === messages.length - 1 && !m.content && !m.tools?.length}>
-              <summary>Thinking</summary>
+              <summary>Thinking <button class="metabtn" style="margin-left:6px" onclick={(e) => { e.preventDefault(); e.stopPropagation(); navigator.clipboard?.writeText(m.reasoning) }} title="Copy the thinking trace">copy</button></summary>
               <div class="rtext prose">{@html md.render(m.reasoning)}</div>
             </details>
           {/if}
@@ -1564,6 +1568,9 @@
             {/if}
             {#if streaming && i === messages.length - 1 && (m.content === '' || toolRunning)}
               <div class="msg assistant" style="opacity:.6">{SPINNER[spinnerFrame]} {workingLabel(m)}…</div>
+              {#if troubled && !toolRunning}
+                <div class="msg assistant" style="opacity:.55;font-style:italic">Still working — but this one might be troubled. If it's stuck, it'll stop on its own shortly.</div>
+              {/if}
             {/if}
           {/if}
           {#if m.time && (m.role === 'user' || m.content !== '')}
