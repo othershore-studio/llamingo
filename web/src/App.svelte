@@ -255,6 +255,22 @@
   onMount(() => {
     refresh().catch((e) => (error = String(e)))
     loadConnections() // so the status bar can show the active connection's name
+    // Desktop (Wails) drag-and-drop: the OS file drop is relayed as 'files:dropped'
+    // with the paths; App.AttachDropped saves them into the active chat and returns
+    // refs. Feature-detected, so the browser/taita build (no window.go/runtime) skips
+    // it and uses the HTML ondrop handler instead. Paste works in both.
+    if (window.runtime?.EventsOn && window.go?.main?.App?.AttachDropped) {
+      window.runtime.EventsOn('files:dropped', async (paths) => {
+        if (!conn?.vision || !paths?.length) return
+        if (!activeId) await newChat()
+        try {
+          const added = await window.go.main.App.AttachDropped(activeId, paths)
+          for (const a of added || []) pendingImages.push({ name: a.name, mediaType: a.mediaType, ref: a.ref })
+        } catch (e) {
+          error = String(e)
+        }
+      })
+    }
     const t = setInterval(checkServer, 15000)
     // On resize: keep the sidebar from crowding out the conversation, and track
     // whether the window is maximized (drives the maximize/restore icon).
