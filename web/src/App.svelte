@@ -116,20 +116,22 @@
   let spinnerFrame = $state(0)
   let workingWord = $state(WORKING_WORDS[0])
   let toolRunning = $state(false) // a tool is executing — keep the indicator up even when narration is shown
-  let troubled = $state(false) // the turn has run long enough that it may be stuck — a gentle heads-up before the watchdog
+  let slow = $state(false) // ~30s in: a gentle "taking longer than expected", so a slow model isn't misjudged
+  let troubled = $state(false) // ~90s in: a stronger "might be troubled" heads-up, still well before the 5-min watchdog
   $effect(() => {
     if (!streaming) {
       spinnerFrame = 0
-      troubled = false
+      slow = troubled = false
       return
     }
     workingWord = pickWord()
-    troubled = false
+    slow = troubled = false
     let i = 0, t = 0
     const id = setInterval(() => {
       spinnerFrame = i = (i + 1) % SPINNER.length
       if (++t % 375 === 0) workingWord = pickWord() // rotate the word ~every 30s
-      if (t === 1125) troubled = true // ~90s (1125×80ms): running long, may be "lost in thought" (the watchdog stops it at 5 min)
+      if (t === 375) slow = true // ~30s (375×80ms): taking longer than expected
+      if (t === 1125) troubled = true // ~90s: running long, may be "lost in thought" (the watchdog stops it at 5 min)
     }, 80)
     return () => clearInterval(id)
   })
@@ -1568,8 +1570,8 @@
             {/if}
             {#if streaming && i === messages.length - 1 && (m.content === '' || toolRunning)}
               <div class="msg assistant" style="opacity:.6">{SPINNER[spinnerFrame]} {workingLabel(m)}…</div>
-              {#if troubled && !toolRunning}
-                <div class="msg assistant" style="opacity:.55;font-style:italic">Still working — but this one might be troubled. If it's stuck, it'll stop on its own shortly.</div>
+              {#if slow && !toolRunning}
+                <div class="msg assistant" style="opacity:.55;font-style:italic">{troubled ? "Still working — but this one might be troubled. If it's stuck, it'll stop on its own shortly." : 'This is taking longer than expected — still working…'}</div>
               {/if}
             {/if}
           {/if}
