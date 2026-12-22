@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -211,7 +212,9 @@ func (a *Anthropic) Props(ctx context.Context) (Props, error) {
 	a.mu.RLock()
 	model, nctx := a.model, a.ctxWindow
 	a.mu.RUnlock()
-	return Props{NCtx: nctx, ModelID: model, ModelAlias: model}, nil
+	// Vision: every current Claude model accepts image input and the Messages API has
+	// no capability flag to query, so report it unconditionally (true).
+	return Props{NCtx: nctx, ModelID: model, ModelAlias: model, Vision: true}, nil
 }
 
 // Tokenize returns an APPROXIMATE token count for the pre-flight budget. The Messages
@@ -475,6 +478,17 @@ type anthropicToolResultBlock struct {
 	Content   string `json:"content"`
 }
 
+type anthropicImageBlock struct {
+	Type   string               `json:"type"` // "image"
+	Source anthropicImageSource `json:"source"`
+}
+
+type anthropicImageSource struct {
+	Type      string `json:"type"`       // "base64"
+	MediaType string `json:"media_type"` // e.g. "image/png"
+	Data      string `json:"data"`       // base64-encoded image bytes
+}
+
 // toAnthropicMessages translates llaminGO's OpenAI-shaped messages into the Messages
 // API shape: system messages lift out to the top-level `system` string; assistant tool
 // calls become tool_use blocks; tool results become tool_result blocks inside a user
@@ -489,7 +503,20 @@ func toAnthropicMessages(in []Message) (system string, out []anthropicMsg, err e
 				systems = append(systems, m.Content)
 			}
 		case RoleUser:
-			out = appendBlocks(out, "user", []any{anthropicTextBlock{Type: "text", Text: m.Content}})
+			var blocks []any
+			if m.Content != "" {
+				blocks = append(blocks, anthropicTextBlock{Type: "text", Text: m.Content})
+			}
+			for _, img := range m.Images {
+				blocks = append(blocks, anthropicImageBlock{
+					Type:   "image",
+					Source: anthropicImageSource{Type: "base64", MediaType: img.MediaType, Data: base64.StdEncoding.EncodeToString(img.Data)},
+				})
+			}
+			if len(blocks) == 0 { // preserve prior behaviour for an empty user turn
+				blocks = append(blocks, anthropicTextBlock{Type: "text", Text: ""})
+			}
+			out = appendBlocks(out, "user", blocks)
 		case RoleAssistant:
 			var blocks []any
 			if m.Content != "" {

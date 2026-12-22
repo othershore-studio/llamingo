@@ -57,10 +57,23 @@ func (b *Builder) Estimate(ctx context.Context, segments []Segment) (Budget, err
 	if err != nil {
 		return Budget{}, err
 	}
-	total, err := b.be.Tokenize(ctx, prompt)
+	textTotal, err := b.be.Tokenize(ctx, prompt)
 	if err != nil {
 		return Budget{}, err
 	}
+
+	// Image inputs aren't in the rendered text, and neither tokenizer counts image
+	// bytes client-side, so reserve a rough pre-flight estimate for them as their own
+	// visible "images" line. It only needs the right ballpark — the authoritative
+	// count comes back from the response usage after the turn (Budget.Authoritative),
+	// the same estimated-before/exact-after story the text budget already follows.
+	img := imageTokens(segments)
+	if img > 0 {
+		counts = append(counts, SegmentCount{Name: "images", Tokens: img})
+		sum += img
+	}
+	total := textTotal + img
+
 	overhead := total - sum
 	if overhead < 0 {
 		overhead = 0
@@ -77,6 +90,24 @@ func (b *Builder) Estimate(ctx context.Context, segments []Segment) (Budget, err
 		Segments: counts,
 		Overhead: overhead,
 	}, nil
+}
+
+// tokensPerImage is the rough per-image reservation the pre-flight budget adds for
+// each image input. The true cost is model- and resolution-dependent (Gemma's few
+// hundred vs. Claude's ~1.5k per tile) and not knowable client-side, so this is a
+// deliberately generous single estimate — enough to keep an image from silently
+// blowing the window — superseded by the exact usage count after the turn.
+const tokensPerImage = 1024
+
+// imageTokens is the pre-flight reservation for all image inputs across the segments.
+func imageTokens(segments []Segment) int {
+	n := 0
+	for _, s := range segments {
+		for _, m := range s.Messages {
+			n += len(m.Images)
+		}
+	}
+	return n * tokensPerImage
 }
 
 func segmentContent(s Segment) string {

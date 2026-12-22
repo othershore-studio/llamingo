@@ -26,13 +26,27 @@ const (
 )
 
 // Message is one chat message. An assistant message may carry ToolCalls; a tool
-// message carries ToolCallID (which call it answers). The JSON tags match the
-// OpenAI shape the server's chat template expects.
+// message carries ToolCallID (which call it answers). A user message may carry
+// Images (input to a vision-capable model). The JSON tags match the OpenAI shape
+// the server's chat template expects; Images is json:"-" because an image-bearing
+// message is NOT the plain-string content shape — each backend re-encodes it to its
+// own wire form at send time (llama: OpenAI content parts; Anthropic: image blocks).
 type Message struct {
 	Role       Role       `json:"role"`
 	Content    string     `json:"content,omitempty"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
+	Images     []Image    `json:"-"`
+}
+
+// Image is an inline image input for a vision-capable model. Data is the RAW image
+// bytes (never base64 and never a data URL in memory — each backend base64-encodes
+// at the HTTP boundary, so bulk stays out of the message/context/store, the same
+// out-of-band discipline as fetched/generated images). MediaType is the MIME type
+// (e.g. "image/png", "image/jpeg").
+type Image struct {
+	MediaType string
+	Data      []byte
 }
 
 // Props is the slice of llama-server /props state the client needs.
@@ -41,6 +55,12 @@ type Props struct {
 	ModelID      string
 	ModelAlias   string // llama.cpp --alias, when set; a friendly display name
 	ChatTemplate string
+	// Vision is true when the active model accepts image input, so the UI can offer
+	// (or hide) the attach-image affordance honestly. llama.cpp: read from /props
+	// modalities.vision, which is true only when the server was launched with a
+	// multimodal projector (--mmproj) — a server-launch fact, not a model-name guess.
+	// Anthropic: always true (every current Claude model accepts images).
+	Vision bool
 }
 
 // Usage is the authoritative token accounting a completion reports.

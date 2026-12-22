@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -163,6 +164,15 @@ func (l *LlamaCppNative) Props(ctx context.Context) (Props, error) {
 		ModelPath    string `json:"model_path"`
 		ModelAlias   string `json:"model_alias"`
 		ChatTemplate string `json:"chat_template"`
+		// Vision capability: present only when the server was launched with a
+		// multimodal projector (--mmproj). Two shapes exist in the wild — a
+		// {"vision":true} boolean and a {"input":["text","image"]} list — so parse
+		// both and treat either as vision. Absent (older builds) → false, the safe
+		// default (hide the attach-image affordance).
+		Modalities struct {
+			Vision bool     `json:"vision"`
+			Input  []string `json:"input"`
+		} `json:"modalities"`
 	}
 	if err := l.getJSON(ctx, "/props", &raw); err != nil {
 		return Props{}, err
@@ -171,7 +181,13 @@ func (l *LlamaCppNative) Props(ctx context.Context) (Props, error) {
 	if nctx == 0 {
 		nctx = raw.NCtxTop
 	}
-	return Props{NCtx: nctx, ModelID: raw.ModelPath, ModelAlias: raw.ModelAlias, ChatTemplate: raw.ChatTemplate}, nil
+	vision := raw.Modalities.Vision
+	for _, m := range raw.Modalities.Input {
+		if m == "image" {
+			vision = true
+		}
+	}
+	return Props{NCtx: nctx, ModelID: raw.ModelPath, ModelAlias: raw.ModelAlias, ChatTemplate: raw.ChatTemplate, Vision: vision}, nil
 }
 
 // Tokenize returns the token count for a rendered string via /tokenize.
@@ -202,7 +218,7 @@ func (l *LlamaCppNative) ApplyTemplate(ctx context.Context, msgs []Message) (str
 // the authoritative usage.
 func (l *LlamaCppNative) ChatStream(ctx context.Context, req ChatRequest, fn func(Delta) error) error {
 	body := map[string]any{
-		"messages":       req.Messages,
+		"messages":       messagesWire(req.Messages),
 		"stream":         true,
 		"stream_options": map[string]any{"include_usage": true},
 	}
@@ -430,6 +446,33 @@ func parseChatChunk(data string) (chunkData, error) {
 		}
 	}
 	return cd, nil
+}
+
+// messagesWire renders messages into the OpenAI chat shape the server expects. A
+// message with no images marshals as-is (string content — the common, fast path);
+// a message carrying images becomes the content-parts array
+// ([{type:text},{type:image_url,image_url:{url:"data:<mime>;base64,..."}}]), which
+// is how llama-server (with an --mmproj projector loaded) accepts vision input. The
+// base64 data URL is built HERE, at the wire boundary, so image bytes never live as
+// base64 in the message, context budget, or store.
+func messagesWire(msgs []Message) []any {
+	out := make([]any, 0, len(msgs))
+	for _, m := range msgs {
+		if len(m.Images) == 0 {
+			out = append(out, m) // default OpenAI shape (string content)
+			continue
+		}
+		parts := make([]any, 0, len(m.Images)+1)
+		if m.Content != "" {
+			parts = append(parts, map[string]any{"type": "text", "text": m.Content})
+		}
+		for _, img := range m.Images {
+			url := "data:" + img.MediaType + ";base64," + base64.StdEncoding.EncodeToString(img.Data)
+			parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": url}})
+		}
+		out = append(out, map[string]any{"role": string(m.Role), "content": parts})
+	}
+	return out
 }
 
 func toolsWire(tools []ToolDef) []map[string]any {
