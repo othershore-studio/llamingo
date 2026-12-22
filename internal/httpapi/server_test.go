@@ -170,7 +170,7 @@ func TestSettings(t *testing.T) {
 	}
 	put := func(url string) int {
 		t.Helper()
-		req, _ := http.NewRequest(http.MethodPut, api.URL+"/api/settings", strings.NewReader(`{"url":"`+url+`","token":"t","debug":true}`))
+		req, _ := http.NewRequest(http.MethodPut, api.URL+"/api/settings", strings.NewReader(`{"url":"`+url+`","token":"t","logLevel":"debug"}`))
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -191,8 +191,8 @@ func TestSettings(t *testing.T) {
 	if got["url"] != "http://example.invalid:9999" {
 		t.Errorf("after PUT, url = %v, want the hot-swapped url", got["url"])
 	}
-	if got["debug"] != true {
-		t.Errorf("after PUT, debug = %v, want true (new field round-trips)", got["debug"])
+	if got["logLevel"] != "debug" {
+		t.Errorf("after PUT, logLevel = %v, want \"debug\" (round-trips)", got["logLevel"])
 	}
 	// The connection lives in its own card now (/api/connections), so a Settings
 	// save with a blank url is accepted and leaves the active connection untouched.

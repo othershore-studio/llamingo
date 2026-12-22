@@ -292,7 +292,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg, _ := s.cfg.Config()
-	writeJSON(w, map[string]any{"url": rc.BaseURL(), "token": rc.Token(), "location": cfg.Location, "forgeUrl": cfg.ForgeURL, "taitaUrl": cfg.TaitaURL, "debug": cfg.Debug, "userAgent": cfg.UserAgent, "fetchMaxChars": cfg.FetchMaxChars})
+	writeJSON(w, map[string]any{"url": rc.BaseURL(), "token": rc.Token(), "location": cfg.Location, "forgeUrl": cfg.ForgeURL, "taitaUrl": cfg.TaitaURL, "logLevel": cfg.EffectiveLogLevel(), "userAgent": cfg.UserAgent, "fetchMaxChars": cfg.FetchMaxChars})
 }
 
 // PUT /api/settings {url, token, location, forgeUrl, debug} — persist and hot-swap
@@ -309,7 +309,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		Location      string `json:"location"`
 		ForgeURL      string `json:"forgeUrl"`
 		TaitaURL      string `json:"taitaUrl"`
-		Debug         bool   `json:"debug"`
+		LogLevel      string `json:"logLevel"`
 		UserAgent     string `json:"userAgent"`
 		FetchMaxChars int    `json:"fetchMaxChars"`
 	}
@@ -330,7 +330,8 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	cfg.Location = strings.TrimSpace(body.Location)
 	cfg.ForgeURL = strings.TrimSpace(body.ForgeURL)
 	cfg.TaitaURL = strings.TrimSpace(body.TaitaURL)
-	cfg.Debug = body.Debug
+	cfg.LogLevel = strings.TrimSpace(body.LogLevel)
+	cfg.Debug = false // superseded by LogLevel (cleared so the legacy bool can't override it)
 	cfg.UserAgent = strings.TrimSpace(body.UserAgent)
 	cfg.FetchMaxChars = body.FetchMaxChars
 	if err := s.cfg.SetConfig(cfg); err != nil {
@@ -541,9 +542,9 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	ctx := withEmitter(r.Context(), emit)
 	// Debug mode: tee this turn's raw llama/Forge/tool payloads into the chat's
 	// own logs/ folder (see internal/debuglog). Off unless the setting is on.
-	if cfg, _ := s.cfg.Config(); cfg.Debug {
+	if cfg, _ := s.cfg.Config(); cfg.EffectiveLogLevel() != "" {
 		if dir, derr := s.st.LogDir(body.ID); derr == nil {
-			ctx = debuglog.With(ctx, &debuglog.Sink{Dir: dir})
+			ctx = debuglog.With(ctx, &debuglog.Sink{Dir: dir, Full: cfg.EffectiveLogLevel() == "debug"})
 		}
 	}
 	reg := s.registryFor(body.ID)
