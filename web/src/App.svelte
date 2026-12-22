@@ -200,6 +200,7 @@
   let connId = 0
   let activeConnId = $state('') // id of the active connection (NOT the active chat — that's activeId)
   const numOrNull = (v) => (v === '' || v == null ? null : Number(v))
+  const intOrNull = (v) => (v === '' || v == null ? null : Math.round(Number(v)))
   const newConnId = () => (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2))
   // A connection is "active" by its stable id, so two personas on the same url are
   // told apart — and the match survives editing a connection's url or name.
@@ -623,11 +624,11 @@
     await apiFetch('/api/connections', {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ connections: connections.map((c) => ({ id: c.id, name: (c.name || '').trim(), url: (c.url || '').trim(), token: (c.token || '').trim(), temperature: numOrNull(c.temperature), minP: numOrNull(c.minP), systemPrompt: (c.systemPrompt || '').trim(), backend: c.backend || 'llama', model: (c.model || '').trim() })) }),
+      body: JSON.stringify({ connections: connections.map((c) => ({ id: c.id, name: (c.name || '').trim(), url: (c.url || '').trim(), token: (c.token || '').trim(), temperature: numOrNull(c.temperature), minP: numOrNull(c.minP), dryMultiplier: numOrNull(c.dryMultiplier), noRepeatNgramSize: intOrNull(c.noRepeatNgramSize), systemPrompt: (c.systemPrompt || '').trim(), backend: c.backend || 'llama', model: (c.model || '').trim() })) }),
     })
   }
   function addConnection() {
-    connections = [...connections, { id: newConnId(), name: '', url: '', token: '', temperature: null, minP: null, systemPrompt: '', backend: 'llama', model: '', _id: connId++ }]
+    connections = [...connections, { id: newConnId(), name: '', url: '', token: '', temperature: null, minP: null, dryMultiplier: 0.8, noRepeatNgramSize: 4, systemPrompt: '', backend: 'llama', model: '', _id: connId++ }]
   }
   function removeConnection(c) {
     connections = connections.filter((x) => x !== c)
@@ -639,7 +640,7 @@
     await apiFetch('/api/connections/activate', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: c.id, url, token: (c.token || '').trim(), temperature: numOrNull(c.temperature), minP: numOrNull(c.minP), systemPrompt: (c.systemPrompt || '').trim(), backend, model: (c.model || '').trim() }),
+      body: JSON.stringify({ id: c.id, url, token: (c.token || '').trim(), temperature: numOrNull(c.temperature), minP: numOrNull(c.minP), dryMultiplier: numOrNull(c.dryMultiplier), noRepeatNgramSize: intOrNull(c.noRepeatNgramSize), systemPrompt: (c.systemPrompt || '').trim(), backend, model: (c.model || '').trim() }),
     })
     activeConnId = c.id
     activeUrl = url
@@ -2006,6 +2007,8 @@
                     <div class="conn-sampling">
                       <label>temp <input class="field conn-num" type="number" step="0.1" min="0" max="2" placeholder="default" bind:value={c.temperature} /></label>
                       <label>min_p <input class="field conn-num" type="number" step="0.01" min="0" max="1" placeholder="default" bind:value={c.minP} /></label>
+                      <label title="DRY repetition penalty — stops decode loops (0 = off)">DRY <input class="field conn-num" type="number" step="0.1" min="0" placeholder="off" bind:value={c.dryMultiplier} /></label>
+                      <label title="no_repeat_ngram_size — hard repetition backstop (0 = off)">no-repeat <input class="field conn-num" type="number" step="1" min="0" placeholder="off" bind:value={c.noRepeatNgramSize} /></label>
                     </div>
                   {/if}
                   <textarea class="field conn-prompt" rows="2" placeholder="System prompt — optional (this persona's instructions)" bind:value={c.systemPrompt}></textarea>

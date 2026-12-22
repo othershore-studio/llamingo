@@ -19,8 +19,10 @@ type ConnectionSpec struct {
 	URL         string   // llama base URL, or the Anthropic base (empty = the Anthropic default)
 	Token       string   // llama bearer token, or the Anthropic API key when Kind is anthropic
 	Model       string   // Anthropic model id (empty = default); ignored for llama
-	Temperature *float64 // llama sampling (ignored by the Anthropic backend)
-	MinP        *float64 // llama sampling (ignored by the Anthropic backend)
+	Temperature       *float64 // llama sampling (ignored by the Anthropic backend)
+	MinP              *float64 // llama sampling (ignored by the Anthropic backend)
+	DryMultiplier     *float64 // llama DRY repetition control (ignored by the Anthropic backend)
+	NoRepeatNgramSize *int     // llama n-gram repetition backstop (ignored by the Anthropic backend)
 }
 
 // normalizeKind folds a spec's Kind to the canonical engine name.
@@ -56,7 +58,8 @@ func FromSpec(spec ConnectionSpec) (Backend, error) {
 			opts = append(opts, WithToken(spec.Token))
 		}
 		l := New(spec.URL, opts...)
-		l.SetSampling(spec.Temperature, spec.MinP) // nil/nil = the server/model default
+		l.SetSampling(spec.Temperature, spec.MinP)                  // nil/nil = the server/model default
+		l.SetRepetition(spec.DryMultiplier, spec.NoRepeatNgramSize) // nil = omit (no repetition control)
 		return l, nil
 	}
 }
@@ -149,6 +152,12 @@ func (s *Switch) SetSampling(temperature, minP *float64) {
 	}
 }
 
+func (s *Switch) SetRepetition(dryMultiplier *float64, noRepeatNgram *int) {
+	if rc, ok := s.current().(Reconfigurable); ok {
+		rc.SetRepetition(dryMultiplier, noRepeatNgram)
+	}
+}
+
 // Activate moves the switch to the connection the spec describes. A same-kind llama
 // change is applied in place (preserving the delegate's options); a kind change — or
 // any anthropic activation, whose model/base aren't expressible via SetConnection —
@@ -161,6 +170,7 @@ func (s *Switch) Activate(spec ConnectionSpec) error {
 		if rc, ok := s.delegate.(Reconfigurable); ok {
 			rc.SetConnection(spec.URL, spec.Token)
 			rc.SetSampling(spec.Temperature, spec.MinP)
+			rc.SetRepetition(spec.DryMultiplier, spec.NoRepeatNgramSize)
 			return nil
 		}
 	}

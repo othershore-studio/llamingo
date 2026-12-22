@@ -51,6 +51,10 @@ type Config struct {
 	// turn (nil = the server/model default). Set when a connection is activated.
 	Temperature *float64 `json:"temperature,omitempty"`
 	MinP        *float64 `json:"minP,omitempty"`
+	// DryMultiplier and NoRepeatNgramSize are the ACTIVE connection's repetition
+	// control (nil = the server/model default), mirrored here like Temperature/MinP.
+	DryMultiplier     *float64 `json:"dryMultiplier,omitempty"`
+	NoRepeatNgramSize *int     `json:"noRepeatNgramSize,omitempty"`
 	// SystemPrompt is the ACTIVE connection's system prompt, prepended to every turn
 	// (empty = none). Set when a connection is activated; read fresh per turn.
 	SystemPrompt string `json:"systemPrompt,omitempty"`
@@ -78,6 +82,10 @@ type Connection struct {
 	// a high-temperature "Creative" both pointing at the same URL.
 	Temperature *float64 `json:"temperature,omitempty"`
 	MinP        *float64 `json:"minP,omitempty"`
+	// DryMultiplier (DRY) and NoRepeatNgramSize control repetition — a separate axis
+	// from temp/min_p, which don't stop decode loops (nil = the server/model default).
+	DryMultiplier     *float64 `json:"dryMultiplier,omitempty"`
+	NoRepeatNgramSize *int     `json:"noRepeatNgramSize,omitempty"`
 	// SystemPrompt is this connection's own instructions (empty = none), prepended
 	// as a system message on every turn — the other half of a persona (a "Coder"
 	// brief vs a "Creative" brief). In v2 a Taita persona prompt composes above it.

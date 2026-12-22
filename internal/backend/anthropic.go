@@ -192,6 +192,10 @@ func (a *Anthropic) SetConnection(baseURL, token string) {
 // thinking on, so this backend never sends sampling knobs. Kept to satisfy Reconfigurable.
 func (a *Anthropic) SetSampling(temperature, minP *float64) {}
 
+// SetRepetition is a no-op: the Anthropic backend doesn't expose DRY / n-gram
+// repetition sampling. Kept to satisfy Reconfigurable.
+func (a *Anthropic) SetRepetition(dryMultiplier *float64, noRepeatNgram *int) {}
+
 // BaseURL returns the API base URL.
 func (a *Anthropic) BaseURL() string {
 	a.mu.RLock()

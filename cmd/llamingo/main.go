@@ -106,7 +106,8 @@ func buildBackend(kind, anthropicKey, anthropicModel string, conn connection) (b
 			opts = append(opts, backend.WithToken(conn.token))
 		}
 		l := backend.New(conn.url, opts...)
-		l.SetSampling(conn.temperature, conn.minP) // nil/nil = the server/model default
+		l.SetSampling(conn.temperature, conn.minP)              // nil/nil = the server/model default
+		l.SetRepetition(conn.dryMultiplier, conn.noRepeatNgram) // repetition control (nil = server default)
 		return l, conn.url, nil
 	case "anthropic", "claude":
 		key := anthropicKey
@@ -131,6 +132,8 @@ func buildBackend(kind, anthropicKey, anthropicModel string, conn connection) (b
 type connection struct {
 	url, token, system string
 	temperature, minP  *float64
+	dryMultiplier      *float64
+	noRepeatNgram      *int
 }
 
 // resolveConnection decides which llama-server to use, sharing the desktop's config.
@@ -168,6 +171,7 @@ func resolveConnection(st *store.Store, urlFlag string, urlSet bool, tokenFlag s
 			c.system = cfg.SystemPrompt
 		}
 		c.temperature, c.minP = cfg.Temperature, cfg.MinP
+		c.dryMultiplier, c.noRepeatNgram = cfg.DryMultiplier, cfg.NoRepeatNgramSize
 	}
 	return c
 }

@@ -32,6 +32,8 @@ type LlamaCppNative struct {
 	token                string
 	temperature          *float64
 	minP                 *float64
+	dryMultiplier        *float64
+	noRepeatNgram        *int
 	http                 *http.Client
 	idleTimeout          time.Duration
 	lostInThoughtTimeout time.Duration
@@ -116,6 +118,11 @@ type Reconfigurable interface {
 	// temperature and min_p. A nil pointer means "leave it to the server/model
 	// default": it is omitted from the request, not sent as a value.
 	SetSampling(temperature, minP *float64)
+	// SetRepetition sets the repetition-control sampling sent every turn: DRY
+	// (dry_multiplier) and the n-gram backstop (no_repeat_ngram_size). nil = omit
+	// (the server/model default). This is a separate axis from SetSampling —
+	// temperature/min_p shape the distribution but do NOT stop decode loops; DRY does.
+	SetRepetition(dryMultiplier *float64, noRepeatNgram *int)
 	BaseURL() string
 	Token() string
 }
@@ -137,6 +144,15 @@ func (l *LlamaCppNative) SetSampling(temperature, minP *float64) {
 	l.mu.Lock()
 	l.temperature = temperature
 	l.minP = minP
+	l.mu.Unlock()
+}
+
+// SetRepetition sets the repetition-control knobs sent with every turn (nil = omit,
+// i.e. the server/model default). Safe for concurrent use with in-flight requests.
+func (l *LlamaCppNative) SetRepetition(dryMultiplier *float64, noRepeatNgram *int) {
+	l.mu.Lock()
+	l.dryMultiplier = dryMultiplier
+	l.noRepeatNgram = noRepeatNgram
 	l.mu.Unlock()
 }
 
@@ -231,12 +247,21 @@ func (l *LlamaCppNative) ChatStream(ctx context.Context, req ChatRequest, fn fun
 	// The active connection's sampling (nil = leave it to the server/model default).
 	l.mu.RLock()
 	temp, minP := l.temperature, l.minP
+	dryMult, noRepeat := l.dryMultiplier, l.noRepeatNgram
 	l.mu.RUnlock()
 	if temp != nil {
 		body["temperature"] = *temp
 	}
 	if minP != nil {
 		body["min_p"] = *minP
+	}
+	// Repetition control (a separate axis from temp/min_p): DRY + the n-gram backstop,
+	// what keeps a model from falling into a decode loop. Omitted when unset.
+	if dryMult != nil {
+		body["dry_multiplier"] = *dryMult
+	}
+	if noRepeat != nil {
+		body["no_repeat_ngram_size"] = *noRepeat
 	}
 	// Record the raw request we actually send — the faithful debug payload (sampler,
 	// stream options, and wire-shaped tools included), paired with the loop's response

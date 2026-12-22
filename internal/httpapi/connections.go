@@ -55,7 +55,7 @@ func (s *Server) handleGetConnections(w http.ResponseWriter, r *http.Request) {
 	conns := cfg.Connections
 	if activeURL != "" && !containsID(conns, activeID) {
 		// The active connection isn't saved — surface it under a synthetic id.
-		conns = append([]store.Connection{{ID: "active", Name: defaultConnName(activeURL), URL: activeURL, Token: rc.Token(), Temperature: cfg.Temperature, MinP: cfg.MinP, Backend: cfg.Backend, Model: cfg.Model}}, conns...)
+		conns = append([]store.Connection{{ID: "active", Name: defaultConnName(activeURL), URL: activeURL, Token: rc.Token(), Temperature: cfg.Temperature, MinP: cfg.MinP, DryMultiplier: cfg.DryMultiplier, NoRepeatNgramSize: cfg.NoRepeatNgramSize, Backend: cfg.Backend, Model: cfg.Model}}, conns...)
 		activeID = "active"
 	}
 	if dirty {
@@ -121,11 +121,13 @@ func (s *Server) handleActivateConnection(w http.ResponseWriter, r *http.Request
 		ID           string   `json:"id"`
 		URL          string   `json:"url"`
 		Token        string   `json:"token"`
-		Temperature  *float64 `json:"temperature"`
-		MinP         *float64 `json:"minP"`
-		SystemPrompt string   `json:"systemPrompt"`
-		Backend      string   `json:"backend"`
-		Model        string   `json:"model"`
+		Temperature       *float64 `json:"temperature"`
+		MinP              *float64 `json:"minP"`
+		DryMultiplier     *float64 `json:"dryMultiplier"`
+		NoRepeatNgramSize *int     `json:"noRepeatNgramSize"`
+		SystemPrompt      string   `json:"systemPrompt"`
+		Backend           string   `json:"backend"`
+		Model             string   `json:"model"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -144,6 +146,7 @@ func (s *Server) handleActivateConnection(w http.ResponseWriter, r *http.Request
 	spec := backend.ConnectionSpec{
 		Kind: body.Backend, URL: url, Token: token, Model: strings.TrimSpace(body.Model),
 		Temperature: body.Temperature, MinP: body.MinP,
+		DryMultiplier: body.DryMultiplier, NoRepeatNgramSize: body.NoRepeatNgramSize,
 	}
 	if sw, ok := s.be.(*backend.Switch); ok {
 		if err := sw.Activate(spec); err != nil {
@@ -153,11 +156,13 @@ func (s *Server) handleActivateConnection(w http.ResponseWriter, r *http.Request
 	} else {
 		rc.SetConnection(url, token)
 		rc.SetSampling(body.Temperature, body.MinP)
+		rc.SetRepetition(body.DryMultiplier, body.NoRepeatNgramSize)
 	}
 	cfg, _ := s.cfg.Config()
 	cfg.ActiveID = strings.TrimSpace(body.ID)
 	cfg.URL, cfg.Token = url, token
 	cfg.Temperature, cfg.MinP = body.Temperature, body.MinP
+	cfg.DryMultiplier, cfg.NoRepeatNgramSize = body.DryMultiplier, body.NoRepeatNgramSize
 	cfg.SystemPrompt = strings.TrimSpace(body.SystemPrompt)
 	cfg.Backend, cfg.Model = strings.TrimSpace(body.Backend), strings.TrimSpace(body.Model)
 	if err := s.cfg.SetConfig(cfg); err != nil {
