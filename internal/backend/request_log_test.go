@@ -35,7 +35,7 @@ func TestChatStreamLogsRawRequestWithSampler(t *testing.T) {
 	be.SetSampling(&temp, &minP)
 
 	dir := t.TempDir()
-	ctx := debuglog.WithExchangeID(debuglog.With(context.Background(), &debuglog.Sink{Dir: dir}), "ex1")
+	ctx := debuglog.WithExchangeID(debuglog.With(context.Background(), &debuglog.Sink{Dir: dir, Full: true}), "ex1")
 	msg := backend.ChatRequest{Messages: []backend.Message{{Role: backend.RoleUser, Content: "hi"}}}
 	if err := be.ChatStream(ctx, msg, func(backend.Delta) error { return nil }); err != nil {
 		t.Fatal(err)

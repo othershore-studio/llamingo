@@ -30,7 +30,11 @@ type Config struct {
 	ForgeURL string `json:"forgeUrl,omitempty"` // Forge Neo image server (empty = image generation off)
 	TaitaURL string `json:"taitaUrl,omitempty"` // a remote taita to surface as this client's Server Chats (P3); empty = local-only
 	DNS      string `json:"dns,omitempty"`      // DNS server for name resolution (host or host:port); mainly Android/Termux, where Go's resolver finds no nameserver. Empty = the OS resolver.
-	Debug    bool   `json:"debug,omitempty"`    // write raw llama/Forge/tool payloads to each chat's logs/ (debug mode)
+	Debug    bool   `json:"debug,omitempty"`    // LEGACY logging toggle, superseded by LogLevel; migrated by EffectiveLogLevel
+	// LogLevel is the request/response logging level: "" (off), "default" (lean —
+	// the sampler + metadata the conversation.md doesn't carry), or "debug" (the full
+	// wire payloads). Supersedes the legacy Debug bool.
+	LogLevel string `json:"logLevel,omitempty"`
 
 	// FetchMaxChars caps how many characters of fetched page text the fetch tool
 	// hands the model (0 = the ~48K default; negative = no limit). The big result
@@ -89,6 +93,20 @@ type Connection struct {
 	// Model is the Anthropic model id when Backend is "anthropic" (empty = the
 	// backend default). Ignored for llama, whose model is whatever the server serves.
 	Model string `json:"model,omitempty"`
+}
+
+// EffectiveLogLevel resolves the active request/response log level, migrating the
+// legacy Debug bool: an explicit LogLevel ("default"/"debug") wins; otherwise a
+// legacy Debug:true means "debug"; otherwise "" (off).
+func (c Config) EffectiveLogLevel() string {
+	switch c.LogLevel {
+	case "default", "debug":
+		return c.LogLevel
+	}
+	if c.Debug {
+		return "debug"
+	}
+	return ""
 }
 
 // Config returns the saved configuration. A missing file is the zero Config, not

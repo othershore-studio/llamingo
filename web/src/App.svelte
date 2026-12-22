@@ -200,7 +200,7 @@
   let settingsLocation = $state('') // editable user location (for place-aware tools)
   let settingsForgeUrl = $state('') // editable Forge Neo image-server URL
   let settingsTaitaUrl = $state('') // editable Taita server URL (links this client's Server Chats)
-  let settingsDebug = $state(false) // debug logging: raw llama/Forge/tool payloads to each chat's logs/
+  let settingsLogLevel = $state('') // request logging: '' off | 'default' (sampler + metadata) | 'debug' (full payloads)
   let settingsUserAgent = $state('') // User-Agent the fetch tool sends (blank = honest default)
   let settingsFetchMaxChars = $state('') // cap on fetched page chars given to the model (blank = default, -1 = no limit)
   let prefsOpen = $state(false) // the per-user Preferences modal (everyone, not just admin)
@@ -516,7 +516,7 @@
     settingsLocation = s.location ?? ''
     settingsForgeUrl = s.forgeUrl ?? ''
     settingsTaitaUrl = s.taitaUrl ?? ''
-    settingsDebug = s.debug ?? false
+    settingsLogLevel = s.logLevel ?? ''
     settingsUserAgent = s.userAgent ?? ''
     settingsFetchMaxChars = s.fetchMaxChars || ''
     // Login autostart is a desktop-only, per-OS setting (the OS entry is the source
@@ -555,7 +555,7 @@
     await apiFetch('/api/settings', {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ location: settingsLocation.trim(), forgeUrl: settingsForgeUrl.trim(), taitaUrl: settingsTaitaUrl.trim(), debug: settingsDebug, userAgent: settingsUserAgent.trim(), fetchMaxChars: Number(settingsFetchMaxChars) || 0 }),
+      body: JSON.stringify({ location: settingsLocation.trim(), forgeUrl: settingsForgeUrl.trim(), taitaUrl: settingsTaitaUrl.trim(), logLevel: settingsLogLevel, userAgent: settingsUserAgent.trim(), fetchMaxChars: Number(settingsFetchMaxChars) || 0 }),
     })
     // The taita link may have changed — refresh the Server Chats list + flag.
     try {
@@ -2110,10 +2110,14 @@
           {/if}
         {/if}
 
-        <div class="group-head">Debug</div>
+        <div class="group-head">Logging</div>
         <label class="setting">
-          <span>Debug logging <span class="muted">(save raw llama / Forge / tool payloads to each chat's logs/ folder)</span></span>
-          <input type="checkbox" bind:checked={settingsDebug} style="width:auto" />
+          <span>Request logging <span class="muted">(save llama / Forge / tool payloads to each chat's logs/ — Default keeps the sampler + metadata; Debug keeps the full payloads)</span></span>
+          <select bind:value={settingsLogLevel} style="width:auto">
+            <option value="">Off</option>
+            <option value="default">Default</option>
+            <option value="debug">Debug</option>
+          </select>
         </label>
         </div>
         <div class="modal-foot">

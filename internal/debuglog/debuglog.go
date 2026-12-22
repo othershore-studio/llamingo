@@ -43,7 +43,8 @@ const (
 // It lives inside the conversation's own folder, so deleting the chat removes
 // its logs too.
 type Sink struct {
-	Dir string
+	Dir  string
+	Full bool // DEBUG level: record everything. false = DEFAULT level: drop the bulky free-text, keep the metadata.
 }
 
 type ctxKey struct{}
@@ -112,10 +113,40 @@ func Record(ctx context.Context, channel, kind, id string, payload any) {
 		Channel: channel,
 		Kind:    kind,
 		ID:      id,
-		Payload: payload,
+		Payload: payloadForLevel(s.Full, payload),
 	}, "", "  ")
 	if err != nil {
 		return
 	}
 	_ = os.WriteFile(filepath.Join(s.Dir, channel+"-"+kind+"-"+id+".json"), b, 0o644)
+}
+
+// bulkyKeys are the large free-text payload fields dropped at the DEFAULT log level,
+// leaving the attributable metadata (sampler, usage, timings, tool names, status).
+// The prompt/response text itself lives in the chat's conversation.md, so the default
+// log carries what that doesn't; DEBUG keeps these too, for a full wire dump.
+var bulkyKeys = map[string]bool{
+	"messages": true, "tools": true, "content": true,
+	"reasoning": true, "arguments": true, "result": true,
+}
+
+// payloadForLevel returns the payload to record: the whole thing at DEBUG level, or a
+// shallow copy without the bulky fields at DEFAULT level. A non-map payload (nothing
+// to trim) is returned unchanged.
+func payloadForLevel(full bool, payload any) any {
+	if full {
+		return payload
+	}
+	m, ok := payload.(map[string]any)
+	if !ok {
+		return payload
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if bulkyKeys[k] {
+			continue
+		}
+		out[k] = v
+	}
+	return out
 }
