@@ -42,6 +42,7 @@ func Run(ctx context.Context, be backend.Backend, reg Registry, msgs []backend.M
 	}
 	for round := 0; round < maxRounds; round++ {
 		var content strings.Builder
+		var reasoning strings.Builder
 		var toolCalls []backend.ToolCall
 		var usage *backend.Usage
 		var timings *backend.Timings
@@ -59,6 +60,9 @@ func Run(ctx context.Context, be backend.Backend, reg Registry, msgs []backend.M
 			if d.Content != "" {
 				content.WriteString(d.Content)
 			}
+			if d.Reasoning != "" {
+				reasoning.WriteString(d.Reasoning)
+			}
 			if onDelta != nil {
 				if err := onDelta(d); err != nil {
 					return err
@@ -71,6 +75,17 @@ func Run(ctx context.Context, be backend.Backend, reg Registry, msgs []backend.M
 			return nil
 		})
 		if err != nil {
+			// Capture the partial, often-garbled output of an aborted turn (e.g. a
+			// lost-in-thought stall, which the watchdog cancels mid-stream) under the
+			// request's exchange id. Otherwise only the request is logged and the very
+			// thing worth analyzing — the runaway reasoning — is lost. Debug-mode only,
+			// like every record (a no-op when no sink is set).
+			debuglog.Record(ctx, debuglog.ChannelLlama, debuglog.KindResponse, llamaID, map[string]any{
+				"content":   content.String(),
+				"reasoning": reasoning.String(),
+				"aborted":   true,
+				"error":     err.Error(),
+			})
 			return msgs, err
 		}
 
@@ -92,7 +107,7 @@ func Run(ctx context.Context, be backend.Backend, reg Registry, msgs []backend.M
 		msgs = append(msgs, assistant)
 		// Log the raw model output alongside the (possibly rescued) tool calls, so a
 		// rescued turn is visible: content is the blob, toolCalls is non-empty.
-		debuglog.Record(ctx, debuglog.ChannelLlama, debuglog.KindResponse, llamaID, map[string]any{"content": raw, "toolCalls": toolCalls, "usage": usage, "timings": timings})
+		debuglog.Record(ctx, debuglog.ChannelLlama, debuglog.KindResponse, llamaID, map[string]any{"content": raw, "reasoning": reasoning.String(), "toolCalls": toolCalls, "usage": usage, "timings": timings})
 
 		if len(toolCalls) == 0 {
 			return msgs, nil // the model answered without calling a tool
