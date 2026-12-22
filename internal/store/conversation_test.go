@@ -75,6 +75,56 @@ func TestTokPerSecRoundTrip(t *testing.T) {
 	}
 }
 
+// A user turn's attached input images round-trip through the log marker
+// (images=<comma-joined>), while a turn without them carries none.
+func TestInputImagesRoundTrip(t *testing.T) {
+	data := marshalEntries("Vision", []Entry{
+		{ID: "a1", Kind: KindMessage, Role: "user", Time: mustTime("2026-10-28T14:02:11Z"), Content: "what are these?", Images: []string{"aa11.png", "bb22.jpg"}},
+		{ID: "a2", Kind: KindMessage, Role: "assistant", Time: mustTime("2026-10-28T14:02:19Z"), Content: "two cats"},
+	})
+	if !strings.Contains(string(data), "images=aa11.png,bb22.jpg") {
+		t.Errorf("user marker missing images=:\n%s", data)
+	}
+	if n := strings.Count(string(data), "images="); n != 1 {
+		t.Errorf("images= should appear once (user only), got %d:\n%s", n, data)
+	}
+	_, got := parseConversation(data)
+	if len(got) != 2 {
+		t.Fatalf("parsed %d entries, want 2", len(got))
+	}
+	if len(got[0].Images) != 2 || got[0].Images[0] != "aa11.png" || got[0].Images[1] != "bb22.jpg" {
+		t.Errorf("user images not parsed: %+v", got[0].Images)
+	}
+	if len(got[1].Images) != 0 {
+		t.Errorf("assistant should carry no images: %+v", got[1].Images)
+	}
+	if string(marshalEntries("Vision", got)) != string(data) {
+		t.Errorf("images round-trip mismatch:\n--- got ---\n%s\n--- want ---\n%s", marshalEntries("Vision", got), data)
+	}
+}
+
+// AppendUserMessage persists the attached image names, recovered on load.
+func TestAppendUserMessageImages(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.NewChat("Vision")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendUserMessage(c.ID, "what is this?", []string{"img1.png"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.LoadConversation(c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Role != "user" || len(got[0].Images) != 1 || got[0].Images[0] != "img1.png" {
+		t.Fatalf("user message images not persisted: %+v", got)
+	}
+}
+
 // The marshaled log shows a visible speaker label before each entry (so a
 // Markdown viewer reveals who said what), while bodies still round-trip.
 func TestVisibleSpeakerLabels(t *testing.T) {

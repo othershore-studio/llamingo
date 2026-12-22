@@ -22,7 +22,7 @@ func TestMessagesWithToolHistory(t *testing.T) {
 		{Kind: store.KindToolCall, ID: "e1", Name: "generate_image", Content: `{"prompt":"a cat"}`, Result: "Image generated with DreamShaperXL: ![generated image](attachments/cat.png)"},
 		{Kind: store.KindMessage, Role: "assistant", Content: "Here's a cat ![generated image](attachments/cat.png)"},
 	}
-	msgs := messagesWithToolHistory(entries)
+	msgs := messagesWithToolHistory(entries, nil)
 
 	var sawUser, sawToolUse, sawRealResult, answerStripped bool
 	for _, m := range msgs {
@@ -63,7 +63,7 @@ func TestMessagesWithToolHistorySkipsShadowed(t *testing.T) {
 		{Kind: store.KindSummary, Content: "they discussed the weather", CoversFrom: "m0", CoversTo: "m2"},
 		{Kind: store.KindMessage, Role: "user", Content: "new q"},
 	}
-	msgs := messagesWithToolHistory(entries)
+	msgs := messagesWithToolHistory(entries, nil)
 	for _, m := range msgs {
 		if strings.Contains(m.Content, "old a") || strings.Contains(m.Content, "old q") || strings.Contains(m.Content, "old result") {
 			t.Errorf("shadowed turn leaked: %q", m.Content)

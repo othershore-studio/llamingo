@@ -14,13 +14,16 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"embed"
+	"encoding/hex"
 	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/energye/systray"
 	"github.com/wailsapp/wails/v2"
@@ -59,6 +62,93 @@ var (
 	quitting bool
 )
 
+// App is the Wails-bound object exposing desktop-only methods to the webview. The
+// frameless window cannot open a native file dialog without crashing (see the memory
+// note wails-frameless-no-native-dialogs), so images are attached by drag-and-drop
+// (OS file drop, handled here) and clipboard paste (a pure webview event) — never a
+// file picker.
+type App struct {
+	st  *store.Store
+	ctx context.Context
+}
+
+// AttachedImage is a saved dropped image, returned to the webview to show and send.
+type AttachedImage struct {
+	Name      string `json:"name"`
+	MediaType string `json:"mediaType"`
+	Ref       string `json:"ref"`
+}
+
+// maxDropBytes caps a single dropped image (matches the upload endpoint's ceiling).
+const maxDropBytes = 16 << 20 // 16 MiB
+
+// AttachDropped saves the dropped image files into convID's attachments/ and returns
+// their refs for the composer. Non-image, unreadable, or oversized paths are skipped,
+// so a stray drop never breaks anything.
+func (a *App) AttachDropped(convID string, paths []string) []AttachedImage {
+	out := []AttachedImage{}
+	for _, p := range paths {
+		mt := dropImageMediaType(filepath.Ext(p))
+		if mt == "" {
+			continue
+		}
+		data, err := os.ReadFile(p)
+		if err != nil || len(data) == 0 || len(data) > maxDropBytes {
+			continue
+		}
+		name, err := randomHex()
+		if err != nil {
+			continue
+		}
+		fn := name + dropExt(mt)
+		ref, err := a.st.SaveAttachment(convID, fn, data)
+		if err != nil {
+			continue
+		}
+		out = append(out, AttachedImage{Name: fn, MediaType: mt, Ref: ref})
+	}
+	return out
+}
+
+// dropImageMediaType maps a dropped file's extension to the MIME type a vision model
+// accepts, or "" to skip it (non-raster or unknown).
+func dropImageMediaType(ext string) string {
+	switch strings.ToLower(ext) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	}
+	return ""
+}
+
+// dropExt is the stored extension for a media type (normalizing .jpeg → .jpg).
+func dropExt(mt string) string {
+	switch mt {
+	case "image/png":
+		return ".png"
+	case "image/jpeg":
+		return ".jpg"
+	case "image/gif":
+		return ".gif"
+	case "image/webp":
+		return ".webp"
+	}
+	return ""
+}
+
+func randomHex() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
 func main() {
 	st, err := store.Open(defaultDataDir())
 	if err != nil {
@@ -75,6 +165,10 @@ func main() {
 	}
 	be := backend.New(url, opts...)
 	be.SetSampling(cfg.Temperature, cfg.MinP) // the active connection's sampling (nil = server default)
+
+	// The Wails-bound object for desktop-only webview calls (drag-dropped files →
+	// attachments/); its ctx is set in OnStartup.
+	app := &App{st: st}
 
 	dist, err := fs.Sub(assets, "web/dist")
 	if err != nil {
@@ -114,12 +208,22 @@ func main() {
 		MinHeight:   400,
 		Frameless:   true,
 		StartHidden: startHidden,
+		Bind:        []any{app},
+		DragAndDrop: &options.DragAndDrop{EnableFileDrop: true},
 		AssetServer: &assetserver.Options{
 			Assets: dist,
 		},
 		OnStartup: func(ctx context.Context) {
 			appCtx = ctx
+			app.ctx = ctx
 			trayStart()
+			// Files dropped onto the window (EnableFileDrop) arrive here as OS paths;
+			// relay them to the webview, which calls App.AttachDropped with the active
+			// chat id. This is the drag-and-drop half of image attach (paste is the
+			// other); the frameless window can't open a native file picker.
+			runtime.OnFileDrop(ctx, func(_, _ int, paths []string) {
+				runtime.EventsEmit(ctx, "files:dropped", paths)
+			})
 			// The title-bar menu's "Close llaminGO" emits this for a real exit;
 			// the window's X only hides to the tray. quitting lets OnBeforeClose pass.
 			runtime.EventsOn(ctx, "app:quit", func(...interface{}) {

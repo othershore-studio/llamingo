@@ -76,3 +76,40 @@ func TestLevel(t *testing.T) {
 		}
 	}
 }
+
+// An image input is reserved as its own visible "images" line in the pre-flight
+// budget (the authoritative count comes from usage after the turn), and the honest
+// invariant — segments + overhead == Estimate — still holds with it folded in.
+func TestEstimateImageTokens(t *testing.T) {
+	srv := lcpptest.NewServer()
+	t.Cleanup(srv.Close)
+	b := contextbudget.New(backend.New(srv.URL, backend.WithHTTPClient(srv.Client())))
+
+	segments := []contextbudget.Segment{
+		{Name: "conversation", Messages: []backend.Message{
+			{Role: backend.RoleUser, Content: "what is in this image?", Images: []backend.Image{{MediaType: "image/png", Data: []byte{1, 2, 3}}}},
+		}},
+	}
+	bud, err := b.Estimate(context.Background(), segments)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var imgTokens int
+	for _, s := range bud.Segments {
+		if s.Name == "images" {
+			imgTokens = s.Tokens
+		}
+	}
+	if imgTokens != 1024 { // tokensPerImage, one image reserved
+		t.Errorf("images line = %d tokens, want 1024 (one image)", imgTokens)
+	}
+
+	sum := bud.Overhead
+	for _, s := range bud.Segments {
+		sum += s.Tokens
+	}
+	if sum != bud.Estimate {
+		t.Errorf("segments+overhead = %d, want Estimate %d", sum, bud.Estimate)
+	}
+}

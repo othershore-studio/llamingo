@@ -46,6 +46,12 @@ type Entry struct {
 	// again on reopen. Zero (omitted) for user/system messages and older logs.
 	TokPerSec float64 `json:"tokPerSec,omitempty"`
 
+	// Message-only (user turns): names of images (in the chat's attachments/) the
+	// user attached as vision input. Serialized in the marker as images=<comma-joined>
+	// (attachment names are random + path-safe, so no spaces/commas to escape); empty
+	// for turns without images and for older logs.
+	Images []string `json:"images,omitempty"`
+
 	// Summary-only (Kind == KindSummary): the id-range this summary shadows and
 	// the accounting the context builder reports when it substitutes it.
 	CoversFrom    string `json:"coversFrom,omitempty"`
@@ -74,6 +80,28 @@ func (s *Store) AppendMessageTimed(id, role, content string, tokPerSec float64) 
 		return Entry{}, err
 	}
 	e := Entry{ID: eid, Kind: KindMessage, Role: role, Time: time.Now().UTC(), Content: content, TokPerSec: tokPerSec}
+	if err := appendEntry(filepath.Join(dir, "conversation.md"), e); err != nil {
+		return Entry{}, err
+	}
+	if err := touchUpdated(filepath.Join(dir, "meta.json"), e.Time); err != nil {
+		return Entry{}, err
+	}
+	return e, nil
+}
+
+// AppendUserMessage appends a user turn, optionally carrying the names of images
+// (in the chat's attachments/) the user attached as vision input. Append-only, and
+// it bumps the conversation's Updated time like any message.
+func (s *Store) AppendUserMessage(id, content string, images []string) (Entry, error) {
+	dir, err := s.conversationDir(id)
+	if err != nil {
+		return Entry{}, err
+	}
+	eid, err := newEntryID()
+	if err != nil {
+		return Entry{}, err
+	}
+	e := Entry{ID: eid, Kind: KindMessage, Role: "user", Time: time.Now().UTC(), Content: content, Images: images}
 	if err := appendEntry(filepath.Join(dir, "conversation.md"), e); err != nil {
 		return Entry{}, err
 	}
@@ -527,6 +555,9 @@ func rawMarker(e Entry) string {
 	if e.TokPerSec > 0 {
 		marker += fmt.Sprintf(" tps=%.1f", e.TokPerSec)
 	}
+	if len(e.Images) > 0 {
+		marker += " images=" + strings.Join(e.Images, ",")
+	}
 	return marker + " -->"
 }
 
@@ -598,6 +629,9 @@ func parseConversation(data []byte) (string, []Entry) {
 			} else {
 				e.Role = attrs["role"]
 				e.TokPerSec = atof(attrs["tps"])
+				if im := attrs["images"]; im != "" {
+					e.Images = strings.Split(im, ",")
+				}
 			}
 			cur = &e
 			continue
