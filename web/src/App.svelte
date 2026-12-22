@@ -101,8 +101,7 @@
   let streamMessages = null // its live message array, so switching chats mid-stream keeps the turn alive
   let messages = $state([]) // { role, content }
   let input = $state('')
-  let pendingImages = $state([]) // images uploaded for the NEXT turn: { name, mediaType, ref }
-  let imageInput = $state(null) // the hidden <input type=file>, opened by the Image button
+  let pendingImages = $state([]) // images pasted/dropped for the NEXT turn: { name, mediaType, ref }
   let inputEl = $state(null) // the composer textarea, for auto-grow
   // Grow the composer with its content (capped, then it scrolls), and spring back
   // to one line after send() clears it — runs on every keystroke and on clear.
@@ -1665,7 +1664,7 @@
         <textarea
           class="field composer-input"
           rows="1"
-          placeholder="Ask something…"
+          placeholder={conn?.vision && activeOrigin === 'local' ? 'Ask something… or paste an image' : 'Ask something…'}
           bind:value={input}
           bind:this={inputEl}
           onpaste={onComposerPaste}
@@ -1675,10 +1674,6 @@
         <div class="composer-controls">
           {#if conn?.thinkingSupported}
             <button class="pill-btn" class:on={thinking} onclick={() => (thinking = !thinking)} title="Toggle the model's thinking for new messages">Thinking {thinking ? 'on' : 'off'}</button>
-          {/if}
-          {#if conn?.vision && activeOrigin === 'local'}
-            <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple bind:this={imageInput} onchange={(e) => { attachImages(e.currentTarget.files); e.currentTarget.value = '' }} style="display:none" />
-            <button class="pill-btn" onclick={() => imageInput?.click()} disabled={streaming} title="Attach an image for the model to see">Image</button>
           {/if}
           <button class="pill-btn" onclick={openTools} disabled={!activeId} title="Trim the tools for this chat">Tools</button>
           <span class="spacer"></span>
