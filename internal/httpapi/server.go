@@ -152,6 +152,7 @@ func New(be backend.Backend, st *store.Store, opts ...Option) *Server {
 	s.mux.HandleFunc("PUT /api/conversations/{id}", s.handleRenameConversation)
 	s.mux.HandleFunc("DELETE /api/conversations/{id}", s.handleDeleteConversation)
 	s.mux.HandleFunc("GET /api/conversations/{id}/attachments/{name}", s.handleGetAttachment)
+	s.mux.HandleFunc("POST /api/conversations/{id}/attachments", s.handleUploadAttachment)
 	s.mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	s.mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
 	s.mux.HandleFunc("GET /api/prefs", s.handleGetPrefs)
@@ -185,7 +186,7 @@ func (s *Server) handleProps(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	writeJSON(w, map[string]any{"model": modelDisplayName(p.ModelID, p.ModelAlias), "nCtx": p.NCtx, "thinkingSupported": thinkingSupported(p.ChatTemplate)})
+	writeJSON(w, map[string]any{"model": modelDisplayName(p.ModelID, p.ModelAlias), "nCtx": p.NCtx, "thinkingSupported": thinkingSupported(p.ChatTemplate), "vision": p.Vision})
 }
 
 // GET /api/mode — whether this core is a local client sidecar ("local") or a
@@ -449,7 +450,7 @@ func (s *Server) handleGetBudget(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
-	messages := s.priorMessages(prior)
+	messages := s.priorMessages(id, prior)
 	bud, err := contextbudget.New(s.be).Estimate(r.Context(), s.segmentsFor(id, messages, s.budgetTools(id)))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
@@ -467,9 +468,10 @@ func (s *Server) handleGetBudget(w http.ResponseWriter, r *http.Request) {
 // see store.AppendAssistant and store.Project.
 func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ID       string `json:"id"`
-		Content  string `json:"content"`
-		Thinking *bool  `json:"thinking"` // nil → leave the server default; set → chat_template_kwargs.enable_thinking
+		ID       string   `json:"id"`
+		Content  string   `json:"content"`
+		Images   []string `json:"images"`   // attachment names (already uploaded) the user attached as vision input
+		Thinking *bool    `json:"thinking"` // nil → leave the server default; set → chat_template_kwargs.enable_thinking
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -486,14 +488,18 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
-	if _, err := s.st.AppendMessage(body.ID, "user", body.Content); err != nil {
+	if _, err := s.st.AppendUserMessage(body.ID, body.Content, body.Images); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	// Give a fresh conversation a tentative name from its first message (no-op once
 	// named). Best-effort — a title hiccup must not fail the turn.
 	_ = s.st.MaybeAutoTitle(body.ID, body.Content)
-	messages := append(s.priorMessages(prior), backend.Message{Role: backend.RoleUser, Content: body.Content})
+	userMsg := backend.Message{Role: backend.RoleUser, Content: body.Content}
+	if len(body.Images) > 0 {
+		userMsg.Images = s.loadInputImages(body.ID, body.Images) // load the attached images' bytes for the vision model
+	}
+	messages := append(s.priorMessages(body.ID, prior), userMsg)
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -516,7 +522,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	if shouldAutoCompact(bud) {
 		if res, cerr := s.compactConversation(r.Context(), body.ID); cerr == nil && res.Folded > 0 {
 			if entries, lerr := s.st.LoadConversation(body.ID); lerr == nil {
-				messages = s.priorMessages(entries)
+				messages = s.priorMessages(body.ID, entries)
 				segs = s.segmentsFor(body.ID, messages, nil)
 				if b, eerr := bld.Estimate(r.Context(), segs); eerr == nil {
 					bud = b
@@ -632,11 +638,12 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 // backend. A backend that audits its own history (Claude) gets the tool trail re-emitted
 // as tool_use/tool_result so it sees its prior answers were tool-backed; others get the
 // stripped projection (trail dropped, image markdown neutralized) that small models need.
-func (s *Server) priorMessages(entries []store.Entry) []backend.Message {
+func (s *Server) priorMessages(convID string, entries []store.Entry) []backend.Message {
+	load := func(names []string) []backend.Image { return s.loadInputImages(convID, names) }
 	if s.backendKeepsToolHistory() {
-		return messagesWithToolHistory(entries)
+		return messagesWithToolHistory(entries, load)
 	}
-	return messagesFromEntries(store.Project(entries))
+	return messagesFromEntries(store.Project(entries), load)
 }
 
 // backendKeepsToolHistory reports whether the active backend should see a tool_use/
@@ -665,7 +672,7 @@ const historyToolResult = "[tool result not retained in history; the assistant r
 // (llaminGO appended that link via RecoverToolImages, not the model, so a disciplined model
 // must not read it as a forbidden path it wrote). Reasoning stays dropped, and summary-
 // shadowed turns are replaced by the active summary, as in store.Project.
-func messagesWithToolHistory(entries []store.Entry) []backend.Message {
+func messagesWithToolHistory(entries []store.Entry, loadImages func([]string) []backend.Image) []backend.Message {
 	summary, covered := store.ActiveSummary(entries)
 	var msgs []backend.Message
 	if summary != nil {
@@ -706,7 +713,11 @@ func messagesWithToolHistory(entries []store.Entry) []backend.Message {
 				if e.Role == "assistant" {
 					content = toolreply.RemoveImageMarkdown(content) // llaminGO appended the image link, not the model
 				}
-				msgs = append(msgs, backend.Message{Role: backend.Role(e.Role), Content: content})
+				m := backend.Message{Role: backend.Role(e.Role), Content: content}
+				if e.Role == "user" && len(e.Images) > 0 && loadImages != nil {
+					m.Images = loadImages(e.Images) // a prior user turn's attached images, so the model sees them in history
+				}
+				msgs = append(msgs, m)
 			}
 			pending = nil
 		}
@@ -718,7 +729,7 @@ func messagesWithToolHistory(entries []store.Entry) []backend.Message {
 // model: a message entry keeps its role; a summary entry (produced by compaction
 // and substituted for its covered range by store.Project) becomes a system
 // message carrying the folded context.
-func messagesFromEntries(entries []store.Entry) []backend.Message {
+func messagesFromEntries(entries []store.Entry, loadImages func([]string) []backend.Image) []backend.Message {
 	msgs := make([]backend.Message, 0, len(entries))
 	for _, e := range entries {
 		if e.Kind == store.KindSummary {
@@ -729,7 +740,11 @@ func messagesFromEntries(entries []store.Entry) []backend.Message {
 		// doesn't learn to emit `![](attachments/…)` itself and confabulate a file name
 		// instead of calling the tool (see toolreply.StripImageMarkdown). The display
 		// reads the raw entry, so the picture still shows.
-		msgs = append(msgs, backend.Message{Role: backend.Role(e.Role), Content: toolreply.StripImageMarkdown(e.Content)})
+		m := backend.Message{Role: backend.Role(e.Role), Content: toolreply.StripImageMarkdown(e.Content)}
+		if e.Role == "user" && len(e.Images) > 0 && loadImages != nil {
+			m.Images = loadImages(e.Images) // the user's attached input images for a vision model
+		}
+		msgs = append(msgs, m)
 	}
 	return msgs
 }

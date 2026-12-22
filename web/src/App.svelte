@@ -101,6 +101,8 @@
   let streamMessages = null // its live message array, so switching chats mid-stream keeps the turn alive
   let messages = $state([]) // { role, content }
   let input = $state('')
+  let pendingImages = $state([]) // images uploaded for the NEXT turn: { name, mediaType, ref }
+  let imageInput = $state(null) // the hidden <input type=file>, opened by the Image button
   let inputEl = $state(null) // the composer textarea, for auto-grow
   // Grow the composer with its content (capped, then it scrolls), and spring back
   // to one line after send() clears it — runs on every keystroke and on clear.
@@ -395,7 +397,7 @@
       } else if (e.kind === 'toolcall') {
         tools.push({ name: e.name, arguments: e.content }) // name + args persisted; args drive the hover tooltip
       } else if (e.kind === 'msg') {
-        msgs.push({ role: e.role, content: e.content, reasoning: e.role === 'assistant' ? trace : '', tools: e.role === 'assistant' ? tools : [], time: e.time, tokPerSec: e.tokPerSec })
+        msgs.push({ role: e.role, content: e.content, images: e.images ?? [], reasoning: e.role === 'assistant' ? trace : '', tools: e.role === 'assistant' ? tools : [], time: e.time, tokPerSec: e.tokPerSec })
         trace = ''
         tools = []
       } else if (e.kind === 'summary') {
@@ -963,17 +965,52 @@
     return parts.length ? parts[parts.length - 1] : path
   }
 
+  // Upload picked / pasted / dropped images into the active chat's attachments/,
+  // holding their refs for the next turn. The composer gates this to a vision-capable
+  // model on the local origin (the upload route is the local core's; taita proxying
+  // is a follow-up).
+  async function attachImages(files) {
+    const list = [...(files || [])].filter((f) => f.type && f.type.startsWith('image/'))
+    if (!list.length) return
+    if (!activeId) await newChat()
+    for (const file of list) {
+      const fd = new FormData()
+      fd.append('file', file)
+      try {
+        const r = await apiFetch(`${convUrl(activeId)}/attachments`, { method: 'POST', body: fd })
+        if (!r.ok) { error = 'Image upload failed (' + r.status + ')'; continue }
+        const a = await r.json()
+        pendingImages.push({ name: a.name, mediaType: a.mediaType, ref: a.ref })
+      } catch (e) {
+        error = String(e)
+      }
+    }
+  }
+  function removePendingImage(name) {
+    pendingImages = pendingImages.filter((p) => p.name !== name)
+  }
+  function onComposerPaste(e) {
+    const imgs = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'))
+    if (imgs.length) { e.preventDefault(); attachImages(imgs) }
+  }
+  function onComposerDrop(e) {
+    const imgs = [...(e.dataTransfer?.files || [])].filter((f) => f.type.startsWith('image/'))
+    if (imgs.length) { e.preventDefault(); attachImages(imgs) }
+  }
+
   async function send() {
     const text = input.trim()
-    if (!text || streaming) return
+    if ((!text && !pendingImages.length) || streaming) return
     if (!activeId) await newChat()
     // First turn of a chat: the core auto-titles it from this message, so reload the
     // sidebar name once the turn lands (below).
     const firstMessage = messages.length === 0
+    const imgs = pendingImages.map((p) => p.name)
     input = ''
+    pendingImages = []
     atBottom = true // sending jumps to the newest message
     const now = new Date().toISOString()
-    messages.push({ role: 'user', content: text, time: now })
+    messages.push({ role: 'user', content: text, images: imgs, time: now })
     messages.push({ role: 'assistant', content: '', reasoning: '', tools: [], time: now })
     streaming = true
     toolRunning = false
@@ -981,7 +1018,7 @@
     streamMessages = messages // the array this stream writes to, even if the view switches away
     try {
       // The client sends only the new turn; the core persists both sides.
-      await streamChat(activeId, text)
+      await streamChat(activeId, text, imgs)
       if (firstMessage) {
         // The core named this chat from its first message — reload the right list.
         if (activeOrigin === 'server') {
@@ -1002,11 +1039,11 @@
     }
   }
 
-  async function streamChat(id, content) {
+  async function streamChat(id, content, images) {
     const resp = await apiFetch(streamUrl(), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id, content, thinking: conn?.thinkingSupported ? thinking : undefined }),
+      body: JSON.stringify({ id, content, images, thinking: conn?.thinkingSupported ? thinking : undefined }),
     })
     if (!resp.ok) throw new Error('stream request failed')
     const reader = resp.body.getReader()
@@ -1552,7 +1589,16 @@
             </details>
           {/if}
           {#if m.role === 'user'}
-            <div class="msg user">{m.content}</div>
+            <div class="msg user">
+              {#if m.images && m.images.length}
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">
+                  {#each m.images as name}
+                    <img src={`${convUrl(activeId)}/attachments/${name}`} alt="attached image" style="max-width:220px;max-height:220px;border-radius:8px;display:block" />
+                  {/each}
+                </div>
+              {/if}
+              {m.content}
+            </div>
           {:else}
             {#if showDetail && m.tools?.length}
               {#each m.tools as t}
@@ -1605,13 +1651,24 @@
           </div>
         </div>
       {/if}
-      <div class="composer">
+      <div class="composer" ondrop={onComposerDrop} ondragover={(e) => e.preventDefault()}>
+        {#if pendingImages.length}
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">
+            {#each pendingImages as p (p.name)}
+              <span style="position:relative;display:inline-block">
+                <img src={`${convUrl(activeId)}/attachments/${p.name}`} alt="attachment" style="width:52px;height:52px;object-fit:cover;border-radius:8px;display:block" />
+                <button onclick={() => removePendingImage(p.name)} aria-label="Remove image" title="Remove" style="position:absolute;top:-6px;right:-6px;width:18px;height:18px;border-radius:50%;border:none;background:#000a;color:#fff;cursor:pointer;line-height:1;font-size:12px;padding:0">×</button>
+              </span>
+            {/each}
+          </div>
+        {/if}
         <textarea
           class="field composer-input"
           rows="1"
           placeholder="Ask something…"
           bind:value={input}
           bind:this={inputEl}
+          onpaste={onComposerPaste}
           onkeydown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !coarsePointer) { e.preventDefault(); send() } }}
           disabled={streaming}
         ></textarea>
@@ -1619,9 +1676,13 @@
           {#if conn?.thinkingSupported}
             <button class="pill-btn" class:on={thinking} onclick={() => (thinking = !thinking)} title="Toggle the model's thinking for new messages">Thinking {thinking ? 'on' : 'off'}</button>
           {/if}
+          {#if conn?.vision && activeOrigin === 'local'}
+            <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple bind:this={imageInput} onchange={(e) => { attachImages(e.currentTarget.files); e.currentTarget.value = '' }} style="display:none" />
+            <button class="pill-btn" onclick={() => imageInput?.click()} disabled={streaming} title="Attach an image for the model to see">Image</button>
+          {/if}
           <button class="pill-btn" onclick={openTools} disabled={!activeId} title="Trim the tools for this chat">Tools</button>
           <span class="spacer"></span>
-          <button class="pill-btn send-btn" onclick={send} disabled={streaming || !input.trim()} aria-label="Send" title="Send (Enter)">
+          <button class="pill-btn send-btn" onclick={send} disabled={streaming || (!input.trim() && !pendingImages.length)} aria-label="Send" title="Send (Enter)">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5" /><path d="M5 12l7-7 7 7" /></svg>
           </button>
         </div>

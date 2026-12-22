@@ -11,10 +11,13 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/othershore-studio/llamingo/internal/backend"
 )
 
 // Images that tools return are often behind short-lived links — a forge-style
@@ -122,4 +125,114 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.ServeFile(w, r, p)
+}
+
+// uploadMaxBytes caps a single uploaded input image (same ceiling as a downloaded one).
+const uploadMaxBytes = maxAttachmentBytes
+
+// POST /api/conversations/{id}/attachments — upload a user INPUT image (multipart
+// field "file") into the chat's attachments/, returning {ref,name,mediaType} so the
+// composer can attach it to the next turn. The MIME is validated against the raster
+// types a vision model accepts (SVG and non-images rejected); bulk is saved
+// out-of-band and sent to the model by reference, never through the chat JSON.
+func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) {
+	convID := r.PathValue("id")
+	if err := r.ParseMultipartForm(uploadMaxBytes + 1); err != nil {
+		http.Error(w, "invalid multipart upload", http.StatusBadRequest)
+		return
+	}
+	f, hdr, err := r.FormFile("file")
+	if err != nil {
+		http.Error(w, `missing "file" field`, http.StatusBadRequest)
+		return
+	}
+	defer f.Close()
+	ext := visionImageExt(hdr.Header.Get("Content-Type"))
+	mt := mediaTypeForExt(ext)
+	if mt == "" {
+		http.Error(w, "unsupported image type (want png, jpeg, gif, or webp)", http.StatusUnsupportedMediaType)
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(f, uploadMaxBytes+1))
+	if err != nil {
+		http.Error(w, "read upload", http.StatusInternalServerError)
+		return
+	}
+	if len(data) > uploadMaxBytes {
+		http.Error(w, fmt.Sprintf("image exceeds %d bytes", uploadMaxBytes), http.StatusRequestEntityTooLarge)
+		return
+	}
+	name, err := newRequestID()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	ref, err := s.st.SaveAttachment(convID, name+ext, data)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"ref": ref, "name": name + ext, "mediaType": mt})
+}
+
+// visionImageExt maps an uploaded image's Content-Type to the stored file extension,
+// limited to the raster types a vision model accepts; "" rejects the upload (SVG and
+// non-images included — a vision model can't take them).
+func visionImageExt(contentType string) string {
+	switch strings.ToLower(strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0])) {
+	case "image/png":
+		return ".png"
+	case "image/jpeg":
+		return ".jpg"
+	case "image/gif":
+		return ".gif"
+	case "image/webp":
+		return ".webp"
+	}
+	return ""
+}
+
+// mediaTypeForExt maps a stored image's extension to its MIME type for vision input;
+// "" for a non-image or unknown extension.
+func mediaTypeForExt(ext string) string {
+	switch strings.ToLower(ext) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	}
+	return ""
+}
+
+// mediaTypeForName is mediaTypeForExt by a stored attachment's filename.
+func mediaTypeForName(name string) string { return mediaTypeForExt(path.Ext(name)) }
+
+// loadInputImages reads the named attachments (user-attached input images) into
+// backend.Image values for a vision model. Best-effort: a name that can't be read or
+// isn't a supported raster type is skipped, so a missing or edited attachment never
+// breaks the turn — the text still goes through.
+func (s *Server) loadInputImages(convID string, names []string) []backend.Image {
+	var imgs []backend.Image
+	for _, n := range names {
+		mt := mediaTypeForName(n)
+		if mt == "" {
+			continue
+		}
+		p, err := s.st.AttachmentPath(convID, n)
+		if err != nil {
+			log.Printf("attachments: input image %q: %v", n, err)
+			continue
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			log.Printf("attachments: read input image %q: %v", n, err)
+			continue
+		}
+		imgs = append(imgs, backend.Image{MediaType: mt, Data: data})
+	}
+	return imgs
 }
